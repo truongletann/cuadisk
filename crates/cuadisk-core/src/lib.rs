@@ -5,6 +5,7 @@ pub mod filter;
 pub mod query;
 pub mod scanner;
 pub mod store;
+pub mod sweeper;
 
 pub use drives::{list_drives, DriveInfo};
 pub use filter::{DateField, FilterOverlay, FilterSpec};
@@ -18,6 +19,7 @@ pub use scanner::{
     scan_targets, to_extended_path, ScanCancelToken, ScanOptions, ScanProgress, TopChildPreview,
 };
 pub use store::{ExtensionId, ExtensionTable, NameSpan, Node, NodeFlags, NodeId, ScanMode, ScanStore};
+pub use sweeper::{find_dev_artifacts, DevArtifactDto};
 
 pub const APP_NAME: &str = "cuadisk";
 
