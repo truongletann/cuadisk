@@ -15,12 +15,15 @@ import {
 import { formatBytes, formatCount, formatDate, formatPercent } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { getTreeChildren } from "../../lib/ipc";
+import { assessPathSafety } from "../../lib/safety";
 import { useAppStore } from "../../store/appStore";
+import { COLLECTOR_DRAG_MIME, encodeStagedDragPayload } from "../StagingCollector";
 import type { NodeRowDto, SortColumn, SortDir } from "../../types/api";
 import { BulkOpsModal } from "../BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "../ContextMenu";
 import {
   ROW_HEIGHT,
+  activeRowBytes,
   computeMultiSelect,
   isEditableTarget,
   observeViewportRect,
@@ -399,6 +402,25 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
                         transform: `translateY(${vRow.start}px)`,
                       }}
                       onClick={(e) => handleRowClick(e, vRow.index)}
+                      draggable={row.nodeId !== rootId}
+                      onDragStart={(e) => {
+                        if (row.nodeId === rootId) return;
+                        const dragTargets = selectedSet.has(row.nodeId) ? selectedRows : [row];
+                        const staged = dragTargets
+                          .filter((r) => r.nodeId !== rootId)
+                          .map((r) => ({
+                            scanId,
+                            nodeId: r.nodeId,
+                            name: r.name,
+                            path: r.path,
+                            bytes: activeRowBytes(r, sizeMode),
+                            isDir: r.isDir,
+                            flags: r.flags,
+                            extension: r.extension,
+                          }));
+                        e.dataTransfer.effectAllowed = "copy";
+                        e.dataTransfer.setData(COLLECTOR_DRAG_MIME, encodeStagedDragPayload(staged));
+                      }}
                       onDoubleClick={() => {
                         if (row.isDir) {
                           useAppStore.getState().setScope(tabId, row.nodeId, {
@@ -440,6 +462,23 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
                             style={{ color: "var(--text-muted)", marginRight: 6, flexShrink: 0 }}
                           />
                         )}
+                        {(() => {
+                          const safety = assessPathSafety({
+                            name: row.name,
+                            path: row.path,
+                            isDir: row.isDir,
+                            flags: row.flags,
+                            extension: row.extension,
+                          });
+                          return safety ? (
+                            <span
+                              className="safety-dot"
+                              data-tier={safety.tier}
+                              title={t(locale, safety.reasonKey)}
+                              style={{ marginRight: 5 }}
+                            />
+                          ) : null;
+                        })()}
                         <span className="fluent-grid-cell-text">{row.name}</span>
                       </div>
 

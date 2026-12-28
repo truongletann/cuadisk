@@ -15,10 +15,12 @@ import {
 import { formatBytes, formatCount, formatDate, formatPercent } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { getFileView } from "../../lib/ipc";
+import { assessPathSafety } from "../../lib/safety";
 import { useAppStore } from "../../store/appStore";
 import type { NodeRowDto, SortColumn, SortDir } from "../../types/api";
 import { BulkOpsModal } from "../BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "../ContextMenu";
+import { COLLECTOR_DRAG_MIME, encodeStagedDragPayload } from "../StagingCollector";
 import {
   ROW_HEIGHT,
   activeRowBytes,
@@ -512,6 +514,13 @@ export function FileViewTab({ tabId, scanId, scopeNodeId, rootId = 0 }: FileView
                   if (!row) return null;
                   const isSelected = selectedSet.has(row.nodeId);
                   const pctWidth = Math.min(100, Math.max(0, row.percentOfParent));
+                  const safety = assessPathSafety({
+                    name: row.name,
+                    path: row.path,
+                    isDir: row.isDir,
+                    flags: row.flags,
+                    extension: row.extension,
+                  });
 
                   return (
                     <div
@@ -520,6 +529,25 @@ export function FileViewTab({ tabId, scanId, scopeNodeId, rootId = 0 }: FileView
                       data-node-id={row.nodeId}
                       data-selected={isSelected}
                       className="fluent-grid-row"
+                      draggable={row.nodeId !== rootId}
+                      onDragStart={(e) => {
+                        const dragged = isSelected ? selectedRows : [row];
+                        const payload = dragged
+                          .filter((item) => item.nodeId !== rootId)
+                          .map((item) => ({
+                            scanId,
+                            nodeId: item.nodeId,
+                            name: item.name,
+                            path: item.path,
+                            bytes: activeRowBytes(item, sizeMode),
+                            isDir: item.isDir,
+                            flags: item.flags,
+                            extension: item.extension,
+                          }));
+                        if (payload.length === 0) return;
+                        e.dataTransfer.setData(COLLECTOR_DRAG_MIME, encodeStagedDragPayload(payload));
+                        e.dataTransfer.effectAllowed = "copy";
+                      }}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -555,6 +583,15 @@ export function FileViewTab({ tabId, scanId, scopeNodeId, rootId = 0 }: FileView
                           size={13}
                           style={{ color: "var(--text-muted)", marginRight: 6, flexShrink: 0 }}
                         />
+                        {safety && (
+                          <span
+                            className="safety-dot"
+                            data-tier={safety.tier}
+                            style={{ marginRight: 5 }}
+                            title={t(locale, safety.reasonKey)}
+                            aria-label={t(locale, `safety.${safety.tier}`)}
+                          />
+                        )}
                         <span className="fluent-grid-cell-text">{row.name}</span>
                       </div>
 

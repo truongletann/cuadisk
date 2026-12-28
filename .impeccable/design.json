@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T23:30:00+07:00",
+  "title": "Design System: cuadisk",
+  "extensions": {
+    "colorMeta": {
+      "ground-obsidian": {
+        "role": "neutral",
+        "displayName": "Obsidian Ground",
+        "canonical": "#0b0f17",
+        "tonalRamp": ["#06080d", "#0b0f17", "#0f1420", "#141b2a", "#1a2335", "#334155", "#94a3b8", "#edf2f9"]
+      },
+      "azure-accent": {
+        "role": "primary",
+        "displayName": "Azure Accent",
+        "canonical": "#38bdf8",
+        "tonalRamp": ["#04131f", "#082f49", "#0369a1", "#0ea5e9", "#38bdf8", "#7dd3fc", "#bae6fd", "#f0f9ff"]
+      },
+      "safety-emerald": {
+        "role": "semantic-safe",
+        "displayName": "Safety Emerald",
+        "canonical": "#10b981",
+        "tonalRamp": ["#022c22", "#064e3b", "#047857", "#059669", "#10b981", "#34d399", "#a7f3d0", "#ecfdf5"]
+      },
+      "safety-amber": {
+        "role": "semantic-caution",
+        "displayName": "Safety Amber",
+        "canonical": "#f59e0b",
+        "tonalRamp": ["#451a03", "#78350f", "#b45309", "#d97706", "#f59e0b", "#fbbf24", "#fde68a", "#fffbeb"]
+      },
+      "safety-crimson": {
+        "role": "semantic-system",
+        "displayName": "Safety Crimson",
+        "canonical": "#f43f5e",
+        "tonalRamp": ["#4c0519", "#881337", "#be123c", "#e11d48", "#f43f5e", "#fb7185", "#fecdd3", "#fff1f2"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Launch Storage Overview heading."
+      },
+      "body": {
+        "displayName": "Body / Grid Cell",
+        "purpose": "Virtualized tree rows, table cells, descriptions, and controls."
+      },
+      "label": {
+        "displayName": "Section Label",
+        "purpose": "Uppercase micro-labels for drive rail, metric strip, and workbench headers."
+      },
+      "mono": {
+        "displayName": "Tabular Mono",
+        "purpose": "Byte sizes, percentages, file counts, paths, and keyboard shortcut chips."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-popover",
+        "value": "0 16px 40px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.38)",
+        "purpose": "Floating popovers, context menus, and confirmation modals in dark mode."
+      },
+      {
+        "name": "surface-highlight",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.045)",
+        "purpose": "Crisp top-edge specular hairline on primary storage overview surfaces."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-fluent",
+        "value": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "purpose": "140ms-150ms hover, selection, and Sunburst arc focus transitions."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-desktop",
+        "value": "1120px"
+      },
+      {
+        "name": "standard-desktop",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Scan Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action trigger for initiating drive scans and batch Recycle Bin cleanup.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Scan</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 5px; border: 1px solid transparent; background: #38bdf8; color: #04131f; font: 600 12px/1 'Segoe UI Variable Text', system-ui, sans-serif; cursor: pointer; transition: background-color 140ms cubic-bezier(0.2,0.8,0.2,1); } .ds-btn-primary:hover { background: #56cbfa; color: #04131f; } .ds-btn-primary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }"
+    },
+    {
+      "name": "Secondary Control Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Default Fluent toolbar and pane action button.",
+      "html": "<button class=\"ds-btn-secondary\" type=\"button\">Rescan</button>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 5px; border: 1px solid rgba(148,163,184,0.16); background: rgba(148,163,184,0.08); color: #edf2f9; font: 500 12px/1 'Segoe UI Variable Text', system-ui, sans-serif; cursor: pointer; } .ds-btn-secondary:hover { background: rgba(148,163,184,0.15); border-color: rgba(148,163,184,0.28); } .ds-btn-secondary:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }"
+    },
+    {
+      "name": "Danger Delete Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Isolated crimson trigger for permanent deletion flows behind confirmation.",
+      "html": "<button class=\"ds-btn-danger\" type=\"button\">Permanent Delete</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 5px; border: 1px solid rgba(244,63,94,0.35); background: rgba(244,63,94,0.14); color: #fb7185; font: 600 11.5px/1 'Segoe UI Variable Text', system-ui, sans-serif; cursor: pointer; } .ds-btn-danger:hover { background: #f43f5e; color: #ffffff; } .ds-btn-danger:focus-visible { outline: 2px solid #f43f5e; outline-offset: 1px; }"
+    },
+    {
+      "name": "Smart Safety Dot",
+      "kind": "chip",
+      "refersTo": "safety-emerald",
+      "description": "Three-tier SpaceFree-inspired safety cue placed beside folder and file names.",
+      "html": "<div class=\"ds-safety-group\"><span class=\"ds-dot ds-dot-safe\"></span>Safe <span class=\"ds-dot ds-dot-caution\"></span>Caution <span class=\"ds-dot ds-dot-system\"></span>System</div>",
+      "css": ".ds-safety-group { display: inline-flex; align-items: center; gap: 8px; color: #a9b6c9; font: 500 11.5px/1.3 'Segoe UI Variable Text', system-ui, sans-serif; } .ds-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; } .ds-dot-safe { background: #10b981; } .ds-dot-caution { background: #f59e0b; } .ds-dot-system { background: #f43f5e; }"
+    },
+    {
+      "name": "Workbench Command Row",
+      "kind": "card",
+      "refersTo": "workbench-row",
+      "description": "Fluent horizontal command row used for quick-launch cleanup utilities on the Overview deck.",
+      "html": "<button class=\"ds-wb-row\" type=\"button\"><div><div class=\"ds-wb-title\">Dev Sweeper</div><div class=\"ds-wb-desc\">Sweep stale node_modules, target/, and .venv caches.</div></div><span class=\"ds-wb-cta\">Launch</span></button>",
+      "css": ".ds-wb-row { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 13px 16px; border: 1px solid rgba(148,163,184,0.12); border-radius: 8px; background: #0f1420; color: #edf2f9; text-align: left; cursor: pointer; } .ds-wb-row:hover { background: #141b2a; } .ds-wb-title { font: 600 13px/1.3 'Segoe UI Variable Text', system-ui, sans-serif; } .ds-wb-desc { font: 400 11.5px/1.4 'Segoe UI Variable Text', system-ui, sans-serif; color: #a9b6c9; margin-top: 2px; } .ds-wb-cta { font: 600 11.5px/1 'Segoe UI Variable Text', system-ui, sans-serif; color: #34d399; }"
+    },
+    {
+      "name": "Staging Collector Bar",
+      "kind": "custom",
+      "refersTo": "collector-dock",
+      "description": "DaisyDisk-style bottom dock showing staged items count and live reclaimable space.",
+      "html": "<div class=\"ds-collector\"><span class=\"ds-collector-title\">Cleanup Collector</span><span class=\"ds-collector-badge\">2 items · 3.00 GB</span></div>",
+      "css": ".ds-collector { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; background: #141b2a; border-top: 1px solid rgba(148,163,184,0.24); color: #edf2f9; font: 600 12px/1 'Segoe UI Variable Text', system-ui, sans-serif; } .ds-collector-badge { padding: 3px 8px; border-radius: 5px; background: rgba(56,189,248,0.15); color: #7dd3fc; font: 600 11px/1.2 'Cascadia Mono', monospace; font-variant-numeric: tabular-nums; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Precision Storage Instrument",
+    "overview": "`cuadisk` is a Windows 10/11 desktop disk analyzer and developer build cleaner designed in Operate mode: high-density information hierarchy, crisp 60fps virtualized tables, and immediate visual clarity without the visual clutter of 2010-era Office Ribbons or flat lifeless grey voids. Every surface layers quietly over a deep Obsidian Dark ground (`#0b0f17`) or clean Porcelain Light ground (`#f1f4f9`), separated by razor-thin `1px` slate hairlines rather than muddy drop shadows.\n\nUsers stay grounded in TreeSize Pro's two-pane directory tree with inline proportional `%` bars while gaining DaisyDisk's interactive two-ring concentric Sunburst chart and collapsible bottom Cleanup Collector dock, paired with SpaceFree's three-tier Smart Safety Insights (`Safe`, `Caution`, `System`). Zero external CDNs or web-font fetches are used so `cuadisk.exe` runs 100% offline as a single portable Windows executable.",
+    "keyCharacteristics": [
+      "Uncluttered single-row 46px command bar replacing multi-tier Ribbon chrome.",
+      "Full-canvas Launch Storage Overview with local drive rail, live capacity bars, Fluent command list, and keyboard shortcut reference.",
+      "Virtualized 27px high-density grid rows with tabular monospace byte readouts (Cascadia Mono).",
+      "Three-tier semantic safety dots (#10b981 emerald, #f59e0b amber, #f43f5e crimson) across Tree, Details, File View, Sunburst legend, and Staging Collector."
+    ],
+    "rules": [
+      {
+        "name": "The Semantic Discipline Rule",
+        "body": "Emerald, amber, and crimson never appear as decorative flourishes; every instance communicates either a Smart Safety tier, drive capacity threshold, or irreversible deletion warning.",
+        "section": "colors"
+      },
+      {
+        "name": "The Single-Boundary Rule",
+        "body": "Workspace panes declare separation once with a 1px hairline border and stepped surface tone — never stacking wide shadows under bordered grids.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use Cascadia Mono with font-variant-numeric: tabular-nums (.num) for every byte size, percentage, count, and timestamp so columns align vertically during 60fps virtual scrolling.",
+      "Do keep both Dark ([data-theme=\"dark\"]) and Light ([data-theme=\"light\"]) semantic tokens synchronized and verify >=4.5:1 text contrast on every surface.",
+      "Do guard every permanent deletion flow (including Staging Collector batch permanent delete) behind ConfirmDeleteModal and block bare drive roots.",
+      "Do use Lucide vector icons consistently rather than raw Unicode arrows or emoji glyphs."
+    ],
+    "donts": [
+      "Don't introduce external font CDNs or network assets that break offline execution of portable cuadisk.exe.",
+      "Don't reintroduce multi-row Office Ribbon chrome or equal-width marketing card grids into the Operate workspace.",
+      "Don't use emerald, amber, or crimson outside Smart Safety tiers, drive capacity thresholds, and destructive actions.",
+      "Don't render heavy drop shadows on inline panes or nested bordered cards inside grids."
+    ]
+  }
+}

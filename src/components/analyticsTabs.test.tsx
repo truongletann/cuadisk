@@ -267,9 +267,17 @@ describe("Task 10 analytics tabs (Charts, Extensions, Age)", () => {
     fireEvent.click(await screen.findByTestId("chart-legend-12"));
     expect(useAppStore.getState().tabs[0].selectedNodeIds).toEqual([12]);
 
-    // Switch to Bar mode -> renders SVG bar chart and clicking folder legend drills down
+    // Switch to Bar mode -> renders SVG bar chart
     fireEvent.click(screen.getByRole("button", { name: "Bar" }));
     expect(screen.getByTestId("charts-bar-svg")).toBeInTheDocument();
+
+    // Switch to Sunburst mode -> renders concentric SVG and lets user stage a slice to Collector
+    fireEvent.click(screen.getByRole("button", { name: "Sunburst" }));
+    expect(screen.getByTestId("charts-sunburst-svg")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByTestId("chart-stage-10"));
+    expect(useAppStore.getState().stagedItems).toHaveLength(1);
+    expect(useAppStore.getState().stagedItems[0].nodeId).toBe(10);
 
     const videosLabel = await screen.findByTestId("chart-legend-10");
     fireEvent.click(videosLabel);

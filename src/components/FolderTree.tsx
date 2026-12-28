@@ -14,7 +14,9 @@ import {
 import { formatBytes, formatCount, formatDate, formatPercent } from "../lib/format";
 import { t } from "../lib/i18n";
 import { getTreeChildren } from "../lib/ipc";
+import { assessPathSafety } from "../lib/safety";
 import { useAppStore } from "../store/appStore";
+import { COLLECTOR_DRAG_MIME, encodeStagedDragPayload } from "./StagingCollector";
 import type { NodeRowDto, SortColumn, SortDir } from "../types/api";
 import { BulkOpsModal } from "./BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "./ContextMenu";
@@ -467,6 +469,26 @@ export function FolderTree({
           ) : (
             <Folder size={13} style={{ color: "var(--status-warn)", marginRight: 5, flexShrink: 0 }} />
           )}
+          {(() => {
+            const safety =
+              row.nodeId === rootId
+                ? null
+                : assessPathSafety({
+                    name: row.name,
+                    path: row.path,
+                    isDir: row.isDir,
+                    flags: row.flags,
+                    extension: row.extension,
+                  });
+            return safety ? (
+              <span
+                className="safety-dot"
+                data-tier={safety.tier}
+                title={t(locale, safety.reasonKey)}
+                style={{ marginRight: 5 }}
+              />
+            ) : null;
+          })()}
           <span className="fluent-grid-cell-text">{row.name}</span>
         </div>
       );
@@ -689,6 +711,26 @@ export function FolderTree({
                     data-selected={isScope}
                     data-scope={isScope}
                     className="fluent-grid-row"
+                    draggable={!isRoot}
+                    onDragStart={(e) => {
+                      if (isRoot) return;
+                      e.dataTransfer.effectAllowed = "copy";
+                      e.dataTransfer.setData(
+                        COLLECTOR_DRAG_MIME,
+                        encodeStagedDragPayload([
+                          {
+                            scanId,
+                            nodeId: row.nodeId,
+                            name: row.name,
+                            path: row.path,
+                            bytes: activeRowBytes(row, sizeMode),
+                            isDir: row.isDir,
+                            flags: row.flags,
+                            extension: row.extension,
+                          },
+                        ]),
+                      );
+                    }}
                     style={{
                       position: "absolute",
                       top: 0,

@@ -7,6 +7,7 @@ import {
   FolderInput,
   FolderOpen,
   Info,
+  Layers,
   RefreshCw,
   Terminal,
   Trash2,
@@ -237,6 +238,37 @@ export function ContextMenu({
           )}
         </>
       )}
+
+      <div className="fluent-menu-sep" role="separator" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        disabled={deleteDisabled}
+        onClick={() => {
+          const store = useAppStore.getState();
+          const active = store.tabs.find((tb) => tb.id === store.activeTabId);
+          if (active && deletable.length > 0) {
+            store.stageItems(
+              deletable.map((item) => ({
+                scanId: active.scanId,
+                nodeId: item.nodeId,
+                name: item.name,
+                path: item.path,
+                bytes: store.sizeMode === "allocated" ? item.allocatedSize : item.logicalSize,
+                isDir: item.isDir,
+                flags: item.flags,
+                extension: item.extension,
+              })),
+            );
+          }
+          onClose();
+        }}
+      >
+        <Layers size={13} style={{ color: "var(--accent-text)" }} />
+        <span>{t(locale, "collector.add")}</span>
+      </button>
 
       <div className="fluent-menu-sep" role="separator" />
 

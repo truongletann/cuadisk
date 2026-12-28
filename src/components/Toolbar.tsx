@@ -450,6 +450,11 @@ export function Toolbar({
 
   return (
     <header className="fluent-toolbar" role="toolbar" aria-label="cuadisk toolbar">
+      <div className="fluent-brand-chip" aria-hidden="true">
+        <span className="fluent-brand-mark">C</span>
+        <span>cuadisk</span>
+      </div>
+
       <div className="relative" ref={dropdownRef}>
         <button
           type="button"

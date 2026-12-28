@@ -46,6 +46,17 @@ export interface ScanTabState {
   compareResult: SnapshotCompareResult | null;
 }
 
+export interface StagedCleanupItem {
+  scanId: string;
+  nodeId: number | null;
+  name: string;
+  path: string;
+  bytes: number;
+  isDir: boolean;
+  flags?: number;
+  extension?: string;
+}
+
 export interface AppStoreState {
   tabs: ScanTabState[];
   activeTabId: string | null;
@@ -64,6 +75,8 @@ export interface AppStoreState {
   settingsPath: string;
   portableMode: boolean;
   settingsLoaded: boolean;
+  stagedItems: StagedCleanupItem[];
+  stagedExpanded: boolean;
 
   setDrives: (drives: DriveInfo[]) => void;
   setIsElevated: (elevated: boolean) => void;
@@ -106,6 +119,10 @@ export interface AppStoreState {
   clearCompareResult: (tabId: string) => void;
   bumpDataVersion: (tabId: string) => void;
   setActiveOp: (op: OpsProgressEvent | null) => void;
+  stageItems: (items: StagedCleanupItem[]) => number;
+  unstageItem: (path: string) => void;
+  clearStagedItems: (scanId?: string) => void;
+  setStagedExpanded: (expanded: boolean) => void;
 }
 
 type Listener = () => void;
@@ -158,6 +175,8 @@ function createInitialData() {
     settingsPath: "",
     portableMode: false,
     settingsLoaded: false,
+    stagedItems: [] as StagedCleanupItem[],
+    stagedExpanded: false,
   };
 }
 
@@ -416,11 +435,17 @@ function createActions(): Omit<
         closedScanId = prev.tabs[idx].scanId;
         pendingScanEvents.delete(closedScanId);
         const nextTabs = prev.tabs.filter((tab) => tab.id !== tabId);
+        const nextStaged = prev.stagedItems.filter((item) => item.scanId !== closedScanId);
         let nextActive = prev.activeTabId;
         if (prev.activeTabId === tabId) {
           nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? null;
         }
-        return { tabs: nextTabs, activeTabId: nextActive };
+        return {
+          tabs: nextTabs,
+          activeTabId: nextActive,
+          stagedItems: nextStaged,
+          stagedExpanded: nextStaged.length === 0 ? false : prev.stagedExpanded,
+        };
       });
       return closedScanId;
     },
@@ -602,6 +627,63 @@ function createActions(): Omit<
       })),
 
     setActiveOp: (activeOp) => updateState(() => ({ activeOp })),
+
+    stageItems: (items) => {
+      let added = 0;
+      const normKey = (p: string) => p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      const isDriveRoot = (p: string) => /^[a-zA-Z]:\\?$/.test(p.trim());
+
+      updateState((prev) => {
+        const existingKeys = new Set(prev.stagedItems.map((it) => normKey(it.path)));
+        const next = [...prev.stagedItems];
+        for (const item of items) {
+          if (!item.path || isDriveRoot(item.path)) {
+            continue;
+          }
+          const key = normKey(item.path);
+          if (existingKeys.has(key)) {
+            continue;
+          }
+          existingKeys.add(key);
+          next.push(item);
+          added += 1;
+        }
+        if (added === 0) {
+          return {};
+        }
+        return {
+          stagedItems: next,
+          stagedExpanded: true,
+        };
+      });
+      return added;
+    },
+
+    unstageItem: (path) => {
+      const target = path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      updateState((prev) => {
+        const next = prev.stagedItems.filter(
+          (it) => it.path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase() !== target,
+        );
+        return {
+          stagedItems: next,
+          stagedExpanded: next.length === 0 ? false : prev.stagedExpanded,
+        };
+      });
+    },
+
+    clearStagedItems: (scanId) =>
+      updateState((prev) => {
+        const next = scanId
+          ? prev.stagedItems.filter((it) => it.scanId !== scanId)
+          : [];
+        return {
+          stagedItems: next,
+          stagedExpanded: next.length === 0 ? false : prev.stagedExpanded,
+        };
+      }),
+
+    setStagedExpanded: (stagedExpanded) => updateState(() => ({ stagedExpanded })),
   };
 }
 
