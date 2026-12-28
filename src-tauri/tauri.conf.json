@@ -16,9 +16,11 @@
         "title": "cuadisk",
         "width": 1280,
         "height": 800,
-        "minWidth": 1100,
-        "minHeight": 680,
-        "resizable": true
+        "minWidth": 1000,
+        "minHeight": 640,
+        "resizable": true,
+        "decorations": false,
+        "shadow": true
       }
     ],
     "security": {

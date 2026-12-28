@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Camera,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   FolderOpen,
   GitCompare,
   HardDrive,
+  Menu,
   Moon,
   Play,
   RotateCw,
@@ -129,6 +131,54 @@ export function Toolbar({
   const [exportBusy, setExportBusy] = useState(false);
   const [copiedTsv, setCopiedTsv] = useState(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    try {
+      const win = getCurrentWindow();
+      void win.isMaximized().then((m) => {
+        if (active) setIsMaximized(m);
+      }).catch(() => {});
+      void win.onResized(() => {
+        void win.isMaximized().then((m) => {
+          if (active) setIsMaximized(m);
+        }).catch(() => {});
+      }).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      }).catch(() => {});
+    } catch {
+      // Ignore in non-window test mocks
+    }
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleWinMinimize = () => {
+    if (!isTauriRuntime()) return;
+    try {
+      void getCurrentWindow().minimize();
+    } catch {}
+  };
+
+  const handleWinToggleMaximize = () => {
+    if (!isTauriRuntime()) return;
+    try {
+      void getCurrentWindow().toggleMaximize();
+    } catch {}
+  };
+
+  const handleWinClose = () => {
+    if (!isTauriRuntime()) return;
+    try {
+      void getCurrentWindow().close();
+    } catch {}
+  };
 
   useEffect(() => {
     if (dropdownOpenSignal > 0) {
@@ -449,11 +499,21 @@ export function Toolbar({
         : t(locale, "toolbar.selectedCount", { count: selectedTargets.length });
 
   return (
-    <header className="fluent-toolbar" role="toolbar" aria-label="cuadisk toolbar">
-      <div className="fluent-brand-chip" aria-hidden="true">
-        <span className="fluent-brand-mark">C</span>
-        <span>cuadisk</span>
-      </div>
+    <header
+      className="fluent-toolbar fluent-titlebar"
+      role="toolbar"
+      aria-label="cuadisk toolbar"
+      data-tauri-drag-region
+    >
+      <button
+        type="button"
+        className="fluent-btn fluent-btn-icon fluent-title-icon"
+        title={t(locale, "toolbar.settingsHook")}
+        aria-label="Menu"
+        onClick={() => onSettingsClick?.()}
+      >
+        <Menu size={15} />
+      </button>
 
       <div className="relative" ref={dropdownRef}>
         <button
@@ -642,6 +702,8 @@ export function Toolbar({
           type="button"
           className="fluent-btn fluent-btn-danger"
           onClick={() => onStop(activeTab.scanId)}
+          aria-label={t(locale, "action.stop")}
+          title={t(locale, "action.stop")}
         >
           <Square size={11} />
           {t(locale, "action.stop")}
@@ -649,31 +711,33 @@ export function Toolbar({
       ) : (
         <button
           type="button"
-          className="fluent-btn"
+          className="fluent-btn fluent-btn-icon"
           disabled={!canRescan}
+          aria-label={t(locale, "action.rescan")}
+          title={`${t(locale, "action.rescan")} (F5)`}
           onClick={() => activeTab && onRescan(activeTab.scanId)}
         >
-          <RotateCw size={12} />
-          {t(locale, "action.rescan")}
+          <RotateCw size={13} />
         </button>
       )}
 
-      <div className="fluent-divider" />
-
       {isElevated ? (
-        <span className="fluent-btn fluent-btn-ok" title="NTFS MFT direct volume read enabled">
-          <ShieldCheck size={13} />
-          {t(locale, "badge.adminMft")}
+        <span
+          className="fluent-btn fluent-btn-icon fluent-btn-ok"
+          title={t(locale, "badge.adminMft")}
+          aria-label={t(locale, "badge.adminMft")}
+        >
+          <ShieldCheck size={14} />
         </span>
       ) : (
         <button
           type="button"
-          className="fluent-btn fluent-btn-warn"
+          className="fluent-btn fluent-btn-icon fluent-btn-warn"
           onClick={onRelaunchAdmin}
+          aria-label={t(locale, "action.relaunchAdmin")}
           title={t(locale, "action.relaunchAdmin")}
         >
-          <ShieldAlert size={13} />
-          {t(locale, "action.relaunchAdmin")}
+          <ShieldAlert size={14} />
         </button>
       )}
 
@@ -889,7 +953,13 @@ export function Toolbar({
         )}
       </div>
 
-      <div className="flex items-center gap-1 ml-auto">
+      <div
+        className="win-drag-spacer"
+        data-tauri-drag-region
+        onDoubleClick={handleWinToggleMaximize}
+      />
+
+      <div className="flex items-center gap-1 shrink-0">
         <div className="relative" ref={exportRef}>
           <button
             type="button"
@@ -1311,6 +1381,50 @@ export function Toolbar({
         >
           {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
         </button>
+
+        <div className="win-caption-group" role="group" aria-label="Window controls">
+          <button
+            type="button"
+            className="win-caption-btn"
+            aria-label="Minimize"
+            title="Minimize"
+            onClick={handleWinMinimize}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="win-caption-btn"
+            aria-label={isMaximized ? "Restore" : "Maximize"}
+            title={isMaximized ? "Restore" : "Maximize"}
+            onClick={handleWinToggleMaximize}
+          >
+            {isMaximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="0.6" y="2.6" width="6.8" height="6.8" stroke="currentColor" strokeWidth="1.1" />
+                <path d="M2.6 2.6V0.6H9.4V7.4H7.4" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="0.6" y="0.6" width="8.8" height="8.8" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            className="win-caption-btn win-caption-close"
+            aria-label="Close"
+            title="Close"
+            onClick={handleWinClose}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" strokeWidth="1.15" />
+              <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.15" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
   );

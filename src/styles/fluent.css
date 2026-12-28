@@ -183,9 +183,9 @@ body,
 .fluent-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 12px;
+  gap: 5px;
+  height: 40px;
+  padding: 0 0 0 8px;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-subtle);
   box-shadow: var(--surface-highlight);
@@ -194,41 +194,134 @@ body,
   z-index: 25;
 }
 
+/* Minimalist Windows 11 frameless header bar styling */
+.fluent-titlebar .fluent-btn:not(.fluent-btn-primary):not(.fluent-btn-warn):not(.fluent-btn-danger):not(.fluent-btn-ok) {
+  background: transparent;
+  border-color: transparent;
+}
+
+.fluent-titlebar .fluent-btn:not(.fluent-btn-primary):not(.fluent-btn-warn):not(.fluent-btn-danger):not(.fluent-btn-ok):hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-subtle);
+}
+
+.fluent-titlebar .fluent-btn {
+  height: 28px;
+}
+
+.fluent-titlebar .fluent-select {
+  height: 28px;
+  background: transparent;
+  border-color: transparent;
+}
+
+.fluent-titlebar .fluent-select:hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-subtle);
+}
+
+.fluent-titlebar .fluent-input {
+  height: 28px;
+  background: rgba(148, 163, 184, 0.06);
+  border-color: transparent;
+}
+
+.fluent-titlebar .fluent-input:hover,
+.fluent-titlebar .fluent-input:focus {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+}
+
+.fluent-titlebar .fluent-input:focus {
+  border-color: var(--border-focus);
+}
+
+.fluent-titlebar .fluent-segmented {
+  height: 28px;
+  background: rgba(148, 163, 184, 0.06);
+  border-color: transparent;
+}
+
+.fluent-title-icon {
+  color: var(--text-secondary);
+}
+
+.win-drag-spacer {
+  flex: 1 1 24px;
+  min-width: 16px;
+  height: 100%;
+}
+
+.win-caption-group {
+  display: inline-flex;
+  align-items: stretch;
+  height: 40px;
+  margin-left: 6px;
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.win-caption-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.win-caption-btn:hover {
+  background: var(--bg-control-hover);
+  color: var(--text-primary);
+}
+
+.win-caption-btn:active {
+  background: var(--bg-control-active);
+}
+
+.win-caption-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.win-caption-close:active {
+  background: #a42215;
+  color: #ffffff;
+}
+
 .fluent-target-btn {
-  min-width: 152px;
-  max-width: 210px;
+  min-width: 118px;
+  max-width: 170px;
 }
 
 .fluent-filter-group {
-  min-width: 140px;
-  max-width: 300px;
+  min-width: 120px;
+  max-width: 210px;
+  flex: 0 1 180px;
 }
 
 @media (max-width: 1180px) {
   .fluent-toolbar {
-    gap: 4px;
-    padding: 0 8px;
-  }
-
-  .fluent-brand-chip > span:last-child {
-    display: none;
-  }
-
-  .fluent-brand-chip {
-    padding-right: 4px;
+    gap: 3px;
+    padding: 0 0 0 6px;
   }
 
   .fluent-target-btn {
-    min-width: 108px;
-    max-width: 144px;
+    min-width: 96px;
+    max-width: 130px;
   }
 
   .fluent-filter-group {
     min-width: 90px;
+    flex: 0 1 130px;
   }
 
   .fluent-toolbar .fluent-btn {
-    padding: 0 7px;
+    padding: 0 6px;
   }
 
   .fluent-toolbar .fluent-btn-icon {
@@ -237,6 +330,10 @@ body,
 
   .fluent-toolbar .fluent-divider {
     margin: 0 1px;
+  }
+
+  .win-caption-btn {
+    width: 40px;
   }
 }
 
