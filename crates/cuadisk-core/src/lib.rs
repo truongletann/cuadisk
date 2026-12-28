@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 pub mod drives;
+pub mod file_ops;
 pub mod filter;
 pub mod query;
 pub mod scanner;
@@ -8,6 +9,10 @@ pub mod store;
 pub mod sweeper;
 
 pub use drives::{list_drives, DriveInfo};
+pub use file_ops::{
+    delete_paths, open_in_explorer, open_terminal_at, show_properties_dialog, BatchOpReport,
+    DeleteMode,
+};
 pub use filter::{DateField, FilterOverlay, FilterSpec};
 pub use query::{
     classify_extension, classify_extension_with_overrides, compute_charts, compute_treemap,
