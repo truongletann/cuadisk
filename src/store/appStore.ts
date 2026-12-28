@@ -80,7 +80,14 @@ export interface AppStoreState {
 
 type Listener = () => void;
 
+interface PendingScanEvents {
+  progress?: ScanProgressEvent;
+  complete?: ScanSummaryDto;
+  error?: ScanErrorEvent;
+}
+
 const listeners = new Set<Listener>();
+const pendingScanEvents = new Map<string, PendingScanEvents>();
 
 function emit(): void {
   for (const listener of listeners) {
@@ -161,7 +168,10 @@ function createActions(): Omit<
 
     openScanTab: ({ scanId, targets }) => {
       const cleaned = targets.map((t) => t.trim()).filter(Boolean);
-      const tab: ScanTabState = {
+      const pending = pendingScanEvents.get(scanId);
+      pendingScanEvents.delete(scanId);
+
+      let tab: ScanTabState = {
         id: scanId,
         scanId,
         label: buildTabLabel(cleaned),
@@ -178,6 +188,35 @@ function createActions(): Omit<
         selectedBytes: 0,
         elapsedMs: 0,
       };
+
+      if (pending?.progress) {
+        tab = {
+          ...tab,
+          mode: pending.progress.mode,
+          elapsedMs: pending.progress.elapsedMs,
+          progress: pending.progress,
+        };
+      }
+      if (pending?.complete) {
+        tab = {
+          ...tab,
+          label: buildTabLabel(pending.complete.targets, pending.complete.rootPath),
+          targets: pending.complete.targets,
+          rootPath: pending.complete.rootPath,
+          mode: pending.complete.mode,
+          status: "ready",
+          errorMessage: null,
+          summary: pending.complete,
+          elapsedMs: pending.complete.elapsedMs,
+        };
+      } else if (pending?.error) {
+        tab = {
+          ...tab,
+          status: pending.error.cancelled ? "cancelled" : "error",
+          errorMessage: pending.error.message,
+        };
+      }
+
       updateState((prev) => ({
         tabs: [...prev.tabs, tab],
         activeTabId: scanId,
@@ -195,7 +234,15 @@ function createActions(): Omit<
         ),
       })),
 
-    updateScanProgress: (event) =>
+    updateScanProgress: (event) => {
+      const hasTab = state.tabs.some((tab) => tab.scanId === event.scanId);
+      if (!hasTab) {
+        const pending = pendingScanEvents.get(event.scanId) ?? {};
+        if (!pending.complete && !pending.error) {
+          pendingScanEvents.set(event.scanId, { ...pending, progress: event });
+        }
+        return;
+      }
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.scanId === event.scanId
@@ -208,9 +255,21 @@ function createActions(): Omit<
               }
             : tab,
         ),
-      })),
+      }));
+    },
 
-    completeScan: (summary) =>
+    completeScan: (summary) => {
+      const hasTab = state.tabs.some((tab) => tab.scanId === summary.scanId);
+      if (!hasTab) {
+        const pending = pendingScanEvents.get(summary.scanId) ?? {};
+        pendingScanEvents.set(summary.scanId, {
+          ...pending,
+          complete: summary,
+          error: undefined,
+        });
+        return;
+      }
+      pendingScanEvents.delete(summary.scanId);
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.scanId === summary.scanId
@@ -227,20 +286,33 @@ function createActions(): Omit<
               }
             : tab,
         ),
-      })),
+      }));
+    },
 
-    failScan: (event) =>
+    failScan: (event) => {
+      const hasTab = state.tabs.some((tab) => tab.scanId === event.scanId);
+      if (!hasTab) {
+        const pending = pendingScanEvents.get(event.scanId) ?? {};
+        pendingScanEvents.set(event.scanId, { ...pending, error: event });
+        return;
+      }
+      pendingScanEvents.delete(event.scanId);
       updateState((prev) => ({
-        tabs: prev.tabs.map((tab) =>
-          tab.scanId === event.scanId
-            ? {
-                ...tab,
-                status: event.cancelled ? "cancelled" : "error",
-                errorMessage: event.message,
-              }
-            : tab,
-        ),
-      })),
+        tabs: prev.tabs.map((tab) => {
+          if (tab.scanId !== event.scanId) {
+            return tab;
+          }
+          if (event.cancelled && tab.summary !== null) {
+            return { ...tab, status: "ready", errorMessage: null };
+          }
+          return {
+            ...tab,
+            status: event.cancelled ? "cancelled" : "error",
+            errorMessage: event.message,
+          };
+        }),
+      }));
+    },
 
     setActiveTab: (activeTabId) => updateState(() => ({ activeTabId })),
 
@@ -252,6 +324,7 @@ function createActions(): Omit<
           return {};
         }
         closedScanId = prev.tabs[idx].scanId;
+        pendingScanEvents.delete(closedScanId);
         const nextTabs = prev.tabs.filter((tab) => tab.id !== tabId);
         let nextActive = prev.activeTabId;
         if (prev.activeTabId === tabId) {
@@ -320,6 +393,7 @@ function getState(): AppStoreState {
 }
 
 export function resetAppStore(): void {
+  pendingScanEvents.clear();
   state = {
     ...createInitialData(),
     ...createActions(),

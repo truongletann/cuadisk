@@ -129,4 +129,52 @@ describe("appStore multi-tab state", () => {
     expect(state.sizeMode).toBe("allocated");
     expect(state.unit).toBe("mb");
   });
+
+  it("buffers early scan events received before openScanTab and restores ready tab on cancelled rescan", () => {
+    const store = useAppStore.getState();
+
+    store.updateScanProgress({
+      scanId: "fast-1",
+      mode: "ntfsMft",
+      filesScanned: 250,
+      foldersScanned: 12,
+      bytesScanned: 4096,
+      elapsedMs: 15,
+      topChildren: [],
+    });
+    store.completeScan({
+      scanId: "fast-1",
+      rootPath: "D:\\",
+      targets: ["D:\\"],
+      mode: "ntfsMft",
+      rootId: 0,
+      totalFiles: 300,
+      totalFolders: 15,
+      totalLogicalBytes: 8192,
+      totalAllocatedBytes: 12288,
+      elapsedMs: 22,
+      hasFilter: false,
+    });
+
+    const fastTabId = store.openScanTab({ scanId: "fast-1", targets: ["D:\\"] });
+    const fastTab = useAppStore.getState().tabs.find((tab) => tab.id === fastTabId);
+    expect(fastTab?.status).toBe("ready");
+    expect(fastTab?.mode).toBe("ntfsMft");
+    expect(fastTab?.summary?.totalFiles).toBe(300);
+
+    // Cancelled rescan on a tab with an existing summary must restore status to "ready".
+    store.markTabScanning("fast-1");
+    store.failScan({ scanId: "fast-1", cancelled: true, message: "operation cancelled" });
+    const afterCancel = useAppStore.getState().tabs.find((tab) => tab.id === fastTabId);
+    expect(afterCancel?.status).toBe("ready");
+    expect(afterCancel?.errorMessage).toBeNull();
+    expect(afterCancel?.summary?.totalFiles).toBe(300);
+
+    // Early error before openScanTab is also replayed.
+    store.failScan({ scanId: "fast-err", cancelled: false, message: "boom" });
+    const errTabId = store.openScanTab({ scanId: "fast-err", targets: ["Z:\\"] });
+    const errTab = useAppStore.getState().tabs.find((tab) => tab.id === errTabId);
+    expect(errTab?.status).toBe("error");
+    expect(errTab?.errorMessage).toBe("boom");
+  });
 });

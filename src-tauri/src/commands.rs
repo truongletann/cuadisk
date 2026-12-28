@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,7 +31,7 @@ pub struct AppState {
     next_scan_id: AtomicU64,
     next_op_id: AtomicU64,
     scans: RwLock<HashMap<String, Arc<ScanEntry>>>,
-    active_scans: RwLock<HashMap<String, ScanCancelToken>>,
+    active_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
 }
 
 impl AppState {
@@ -53,15 +52,34 @@ impl AppState {
             .ok_or_else(|| CoreError::NotFound(format!("scan '{scan_id}' not found")))
     }
 
-    fn register_active_scan(&self, scan_id: String, token: ScanCancelToken) {
+    fn register_active_scan(&self, scan_id: String, token: Arc<ScanCancelToken>) {
         if let Some(prev) = write_unpoison(&self.active_scans).insert(scan_id, token) {
             prev.cancel();
         }
     }
 
-    fn finish_scan_if_open(&self, scan_id: &str, entry: Arc<ScanEntry>) -> bool {
+    fn try_register_active_scan(&self, scan_id: String, token: Arc<ScanCancelToken>) -> bool {
         let mut active = write_unpoison(&self.active_scans);
-        if active.remove(scan_id).is_some() {
+        if active.contains_key(&scan_id) {
+            false
+        } else {
+            active.insert(scan_id, token);
+            true
+        }
+    }
+
+    fn finish_scan_if_open(
+        &self,
+        scan_id: &str,
+        token: &Arc<ScanCancelToken>,
+        entry: Arc<ScanEntry>,
+    ) -> bool {
+        let mut active = write_unpoison(&self.active_scans);
+        let matches = active
+            .get(scan_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, token));
+        if matches {
+            active.remove(scan_id);
             write_unpoison(&self.scans).insert(scan_id.to_owned(), entry);
             true
         } else {
@@ -69,8 +87,14 @@ impl AppState {
         }
     }
 
-    fn clear_active_scan(&self, scan_id: &str) {
-        write_unpoison(&self.active_scans).remove(scan_id);
+    fn clear_active_scan_if_same(&self, scan_id: &str, token: &Arc<ScanCancelToken>) {
+        let mut active = write_unpoison(&self.active_scans);
+        let matches = active
+            .get(scan_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, token));
+        if matches {
+            active.remove(scan_id);
+        }
     }
 
     fn cancel_scan_token(&self, scan_id: &str) -> bool {
@@ -105,11 +129,51 @@ fn write_unpoison<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 struct ActiveScanGuard<'a> {
     state: &'a AppState,
     scan_id: String,
+    token: Arc<ScanCancelToken>,
 }
 
 impl Drop for ActiveScanGuard<'_> {
     fn drop(&mut self) {
-        self.state.clear_active_scan(&self.scan_id);
+        self.state
+            .clear_active_scan_if_same(&self.scan_id, &self.token);
+    }
+}
+
+/// IPC-friendly filter DTO accepting numeric `u16` bitmasks for `NodeFlags`
+/// instead of `bitflags`' string-serialized JSON format.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FilterSpecDto {
+    pub include_globs: Vec<String>,
+    pub exclude_globs: Vec<String>,
+    pub regex: Option<String>,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    pub date_field: DateField,
+    pub min_date_secs: Option<i64>,
+    pub max_date_secs: Option<i64>,
+    pub required_flags: Option<u16>,
+    pub excluded_flags: Option<u16>,
+    pub files_only: bool,
+    pub folders_only: bool,
+}
+
+impl FilterSpecDto {
+    pub fn into_core(self) -> FilterSpec {
+        FilterSpec {
+            include_globs: self.include_globs,
+            exclude_globs: self.exclude_globs,
+            regex: self.regex,
+            min_size: self.min_size,
+            max_size: self.max_size,
+            date_field: self.date_field,
+            min_date_secs: self.min_date_secs,
+            max_date_secs: self.max_date_secs,
+            required_flags: NodeFlags::from_bits_truncate(self.required_flags.unwrap_or(0)),
+            excluded_flags: NodeFlags::from_bits_truncate(self.excluded_flags.unwrap_or(0)),
+            files_only: self.files_only,
+            folders_only: self.folders_only,
+        }
     }
 }
 
@@ -274,26 +338,41 @@ fn resolve_delete_plan(
     plan
 }
 
+fn has_failed_error_for_key(key: &str, failed_keys: &[String]) -> bool {
+    let prefix = if key.ends_with('\\') {
+        key.to_owned()
+    } else {
+        format!("{key}\\")
+    };
+    failed_keys
+        .iter()
+        .any(|err_key| err_key == key || err_key.starts_with(&prefix))
+}
+
+fn path_is_absent(path: &str) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn tombstone_deleted_nodes(
     store: &mut ScanStore,
     plan: &DeleteTargetPlan,
     report: &BatchOpReport,
-    cancelled: bool,
 ) -> Vec<u32> {
-    let failed_keys: HashSet<String> = report
+    let failed_keys: Vec<String> = report
         .errors
         .iter()
         .map(|(path, _)| normalize_path_key(path))
         .collect();
-    let trust_non_failed = !cancelled
-        && report.succeeded.saturating_add(report.errors.len()) >= plan.paths.len();
 
     let mut tombstoned = Vec::new();
     for (node_id, path, key) in &plan.node_entries {
-        if failed_keys.contains(key) {
+        if has_failed_error_for_key(key, &failed_keys) {
             continue;
         }
-        if !trust_non_failed && Path::new(path).exists() {
+        if !path_is_absent(path) {
             continue;
         }
         let id = NodeId(*node_id);
@@ -566,8 +645,8 @@ pub fn start_scan(
         .collect();
 
     let scan_id = state.alloc_scan_id();
-    let cancel = ScanCancelToken::new();
-    state.register_active_scan(scan_id.clone(), cancel.clone());
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_scan(scan_id.clone(), Arc::clone(&cancel));
 
     let opts = ScanOptions {
         targets: cleaned_targets.clone(),
@@ -616,14 +695,16 @@ pub fn start_scan(
                     exclude_patterns,
                     elapsed_ms: AtomicU64::new(elapsed_ms),
                 });
-                if !cancel.is_cancelled() && app_state.finish_scan_if_open(&worker_scan_id, entry) {
+                if !cancel.is_cancelled()
+                    && app_state.finish_scan_if_open(&worker_scan_id, &cancel, entry)
+                {
                     let _ = worker_app.emit("scan:complete", summary);
                 } else {
-                    app_state.clear_active_scan(&worker_scan_id);
+                    app_state.clear_active_scan_if_same(&worker_scan_id, &cancel);
                 }
             }
             Err(err) => {
-                app_state.clear_active_scan(&worker_scan_id);
+                app_state.clear_active_scan_if_same(&worker_scan_id, &cancel);
                 let cancelled = matches!(err, CoreError::Cancelled);
                 let _ = worker_app.emit(
                     "scan:error",
@@ -653,7 +734,7 @@ pub async fn rescan_branch(
     node_id: u32,
 ) -> CoreResult<ScanSummaryDto> {
     let entry = state.get_scan(&scan_id)?;
-    let (is_root, targets, branch_path, active_filter, exclude_patterns) = {
+    let (is_root, targets, branch_path, exclude_patterns) = {
         let store = read_unpoison(&entry.store);
         let id = validate_scope(&store, node_id)?;
         if !store.node(id).is_dir() {
@@ -668,20 +749,19 @@ pub async fn rescan_branch(
         } else {
             vec![path.clone()]
         };
-        (
-            is_root,
-            targets,
-            path,
-            store.active_filter().cloned(),
-            entry.exclude_patterns.clone(),
-        )
+        (is_root, targets, path, entry.exclude_patterns.clone())
     };
 
-    let cancel = ScanCancelToken::new();
-    state.register_active_scan(scan_id.clone(), cancel.clone());
+    let cancel = Arc::new(ScanCancelToken::new());
+    if !state.try_register_active_scan(scan_id.clone(), Arc::clone(&cancel)) {
+        return Err(CoreError::InvalidInput(format!(
+            "scan '{scan_id}' already has an active scan or rescan"
+        )));
+    }
     let _active_guard = ActiveScanGuard {
         state: &state,
         scan_id: scan_id.clone(),
+        token: Arc::clone(&cancel),
     };
 
     let opts = ScanOptions {
@@ -691,11 +771,12 @@ pub async fn rescan_branch(
     };
     let progress_app = app.clone();
     let progress_scan_id = scan_id.clone();
+    let worker_cancel = Arc::clone(&cancel);
 
     let (mut branch_store, elapsed_ms) = tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
-        let store = scan_targets(&opts, &cancel, |p: ScanProgress| {
+        let store = scan_targets(&opts, &worker_cancel, |p: ScanProgress| {
             let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
             if last.elapsed() >= PROGRESS_THROTTLE {
                 *last = Instant::now();
@@ -718,11 +799,15 @@ pub async fn rescan_branch(
     .await
     .map_err(|e| CoreError::Other(format!("rescan task failed: {e}")))??;
 
+    if cancel.is_cancelled() || state.get_scan(&scan_id).is_err() {
+        return Err(CoreError::Cancelled);
+    }
+
     let summary = {
         let mut store = write_unpoison(&entry.store);
         if is_root {
-            if let Some(filter) = active_filter {
-                let _ = branch_store.apply_filter(filter);
+            if let Some(current_filter) = store.active_filter().cloned() {
+                let _ = branch_store.apply_filter(current_filter);
             }
             *store = branch_store;
             entry.elapsed_ms.store(elapsed_ms, Ordering::Relaxed);
@@ -733,7 +818,7 @@ pub async fn rescan_branch(
         build_scan_summary(&scan_id, &store, &entry.targets, elapsed_ms)
     };
 
-    if state.get_scan(&scan_id).is_ok() {
+    if !cancel.is_cancelled() && state.get_scan(&scan_id).is_ok() {
         let _ = app.emit("scan:complete", summary.clone());
     }
     Ok(summary)
@@ -756,9 +841,10 @@ pub fn close_scan(state: State<'_, AppState>, scan_id: String) -> bool {
 pub async fn set_tree_filter(
     state: State<'_, AppState>,
     scan_id: String,
-    filter_spec: FilterSpec,
+    filter_spec: FilterSpecDto,
 ) -> CoreResult<ScanSummaryDto> {
     let entry = state.get_scan(&scan_id)?;
+    let filter_spec = filter_spec.into_core();
     tauri::async_runtime::spawn_blocking(move || {
         let mut store = write_unpoison(&entry.store);
         if filter_spec.is_empty() {
@@ -774,17 +860,24 @@ pub async fn set_tree_filter(
 }
 
 #[tauri::command]
-pub fn clear_tree_filter(state: State<'_, AppState>, scan_id: String) -> CoreResult<ScanSummaryDto> {
+pub async fn clear_tree_filter(
+    state: State<'_, AppState>,
+    scan_id: String,
+) -> CoreResult<ScanSummaryDto> {
     let entry = state.get_scan(&scan_id)?;
-    let mut store = write_unpoison(&entry.store);
-    store.clear_filter();
-    let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-    Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = write_unpoison(&entry.store);
+        store.clear_filter();
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("clear filter task failed: {e}")))?
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn get_tree_children(
+pub async fn get_tree_children(
     state: State<'_, AppState>,
     scan_id: String,
     parent_id: u32,
@@ -795,21 +888,25 @@ pub fn get_tree_children(
     limit: Option<usize>,
 ) -> CoreResult<PageResult<NodeRowDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_get_tree_children(
-        &store,
-        NodeId(parent_id),
-        sort_by.unwrap_or_default(),
-        sort_dir.unwrap_or_default(),
-        size_mode.unwrap_or_default(),
-        offset.unwrap_or(0),
-        limit.unwrap_or(500),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_get_tree_children(
+            &store,
+            NodeId(parent_id),
+            sort_by.unwrap_or_default(),
+            sort_dir.unwrap_or_default(),
+            size_mode.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("tree children task failed: {e}")))?
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn get_file_view(
+pub async fn get_file_view(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
@@ -821,37 +918,45 @@ pub fn get_file_view(
     limit: Option<usize>,
 ) -> CoreResult<PageResult<NodeRowDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_get_file_view(
-        &store,
-        NodeId(scope_node_id),
-        query.as_deref(),
-        sort_by.unwrap_or_default(),
-        sort_dir.unwrap_or_default(),
-        size_mode.unwrap_or_default(),
-        offset.unwrap_or(0),
-        limit.unwrap_or(500),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_get_file_view(
+            &store,
+            NodeId(scope_node_id),
+            query.as_deref(),
+            sort_by.unwrap_or_default(),
+            sort_dir.unwrap_or_default(),
+            size_mode.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("file view task failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn get_extensions_summary(
+pub async fn get_extensions_summary(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
     size_mode: Option<SizeMode>,
 ) -> CoreResult<Vec<ExtensionBucketDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_get_extensions_summary(
-        &store,
-        NodeId(scope_node_id),
-        size_mode.unwrap_or_default(),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_get_extensions_summary(
+            &store,
+            NodeId(scope_node_id),
+            size_mode.unwrap_or_default(),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("extensions summary task failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn get_age_distribution(
+pub async fn get_age_distribution(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
@@ -859,18 +964,22 @@ pub fn get_age_distribution(
     size_mode: Option<SizeMode>,
 ) -> CoreResult<Vec<AgeBucketDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_get_age_distribution(
-        &store,
-        NodeId(scope_node_id),
-        date_field.unwrap_or_default(),
-        size_mode.unwrap_or_default(),
-        current_epoch_secs(),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_get_age_distribution(
+            &store,
+            NodeId(scope_node_id),
+            date_field.unwrap_or_default(),
+            size_mode.unwrap_or_default(),
+            current_epoch_secs(),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("age distribution task failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn compute_charts(
+pub async fn compute_charts(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
@@ -878,17 +987,21 @@ pub fn compute_charts(
     top_n: Option<usize>,
 ) -> CoreResult<Vec<ChartSliceDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_compute_charts(
-        &store,
-        NodeId(scope_node_id),
-        size_mode.unwrap_or_default(),
-        top_n.unwrap_or(12),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_compute_charts(
+            &store,
+            NodeId(scope_node_id),
+            size_mode.unwrap_or_default(),
+            top_n.unwrap_or(12),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("charts task failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn compute_treemap(
+pub async fn compute_treemap(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
@@ -898,25 +1011,29 @@ pub fn compute_treemap(
     max_rects: Option<usize>,
 ) -> CoreResult<Vec<TreemapRectDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    Ok(core_compute_treemap(
-        &store,
-        NodeId(scope_node_id),
-        width,
-        height,
-        size_mode.unwrap_or_default(),
-        max_rects.unwrap_or(1200),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(core_compute_treemap(
+            &store,
+            NodeId(scope_node_id),
+            width,
+            height,
+            size_mode.unwrap_or_default(),
+            max_rects.unwrap_or(1200),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("treemap task failed: {e}")))?
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn search_nodes(
+pub async fn search_nodes(
     state: State<'_, AppState>,
     scan_id: String,
     scope_node_id: u32,
     preset: Option<SearchPreset>,
-    search_spec: Option<FilterSpec>,
+    search_spec: Option<FilterSpecDto>,
     sort_by: Option<SortColumn>,
     sort_dir: Option<SortDir>,
     size_mode: Option<SizeMode>,
@@ -924,19 +1041,23 @@ pub fn search_nodes(
     limit: Option<usize>,
 ) -> CoreResult<PageResult<NodeRowDto>> {
     let entry = state.get_scan(&scan_id)?;
-    let store = read_unpoison(&entry.store);
-    let spec = search_spec.unwrap_or_default();
-    Ok(search_nodes_with_preset(
-        &store,
-        NodeId(scope_node_id),
-        preset.unwrap_or_default(),
-        &spec,
-        sort_by.unwrap_or_default(),
-        sort_dir.unwrap_or_default(),
-        size_mode.unwrap_or_default(),
-        offset.unwrap_or(0),
-        limit.unwrap_or(500),
-    ))
+    let spec = search_spec.map(FilterSpecDto::into_core).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(search_nodes_with_preset(
+            &store,
+            NodeId(scope_node_id),
+            preset.unwrap_or_default(),
+            &spec,
+            sort_by.unwrap_or_default(),
+            sort_dir.unwrap_or_default(),
+            size_mode.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("search task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1030,7 +1151,7 @@ pub async fn delete_nodes(
 
     let (tombstoned_node_ids, summary) = {
         let mut store = write_unpoison(&entry.store);
-        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report, cancel.is_cancelled());
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
         let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
         (tombstoned, summary)
@@ -1082,31 +1203,51 @@ mod tests {
     }
 
     #[test]
+    fn filter_spec_dto_deserializes_numeric_bitmask_flags() {
+        let json = r#"{ "requiredFlags": 8, "excludedFlags": 0, "includeGlobs": ["*.rs"] }"#;
+        let dto: FilterSpecDto = serde_json::from_str(json).expect("FilterSpecDto should parse u16 flags");
+        let spec = dto.into_core();
+        assert_eq!(spec.required_flags, NodeFlags::HIDDEN);
+        assert!(spec.excluded_flags.is_empty());
+        assert_eq!(spec.include_globs, vec!["*.rs"]);
+    }
+
+    #[test]
     fn app_state_registers_looks_up_and_closes_scans() {
         let state = AppState::default();
         let id = state.alloc_scan_id();
         assert_eq!(id, "scan-1");
-        let token = ScanCancelToken::new();
-        state.register_active_scan(id.clone(), token.clone());
+        let token = Arc::new(ScanCancelToken::new());
+        state.register_active_scan(id.clone(), Arc::clone(&token));
         let entry = Arc::new(ScanEntry {
             store: Arc::new(RwLock::new(build_fixture_store())),
             targets: vec![r"D:\root".into()],
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(42),
         });
-        assert!(state.finish_scan_if_open(&id, entry));
+        assert!(state.finish_scan_if_open(&id, &token, entry));
 
         assert!(state.get_scan(&id).is_ok());
+        // Overlapping rescan guard rejects a second active token until the first clears.
+        let rescan_tok = Arc::new(ScanCancelToken::new());
+        assert!(state.try_register_active_scan(id.clone(), Arc::clone(&rescan_tok)));
+        let dup_tok = Arc::new(ScanCancelToken::new());
+        assert!(!state.try_register_active_scan(id.clone(), Arc::clone(&dup_tok)));
+        // Dropping/clearing with a non-matching token must not clear the active rescan token.
+        state.clear_active_scan_if_same(&id, &dup_tok);
+        assert!(state.cancel_scan_token(&id));
+        assert!(rescan_tok.is_cancelled());
+        state.clear_active_scan_if_same(&id, &rescan_tok);
+
         assert!(state.close_scan_entry(&id));
-        // Completed scan already released its active token; closing removes the store only.
         assert!(!token.is_cancelled());
         assert!(state.get_scan(&id).is_err());
         assert!(!state.close_scan_entry(&id));
 
         // Closing an in-flight scan cancels its token and prevents late re-insertion.
         let id2 = state.alloc_scan_id();
-        let token2 = ScanCancelToken::new();
-        state.register_active_scan(id2.clone(), token2.clone());
+        let token2 = Arc::new(ScanCancelToken::new());
+        state.register_active_scan(id2.clone(), Arc::clone(&token2));
         assert!(state.close_scan_entry(&id2));
         assert!(token2.is_cancelled());
         let late_entry = Arc::new(ScanEntry {
@@ -1115,7 +1256,7 @@ mod tests {
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(10),
         });
-        assert!(!state.finish_scan_if_open(&id2, late_entry));
+        assert!(!state.finish_scan_if_open(&id2, &token2, late_entry));
         assert!(state.get_scan(&id2).is_err());
     }
 
@@ -1150,11 +1291,66 @@ mod tests {
             errors: vec![(r"\\?\d:\root\proj\b.tmp\".into(), "access denied".into())],
         };
 
-        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report, false);
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
         assert_eq!(tombstoned, vec![a_id.0]);
         assert!(store.node(a_id).is_tombstoned());
         assert!(!store.node(b_id).is_tombstoned());
         assert_eq!(store.node(root).logical_size, 750);
+    }
+
+    #[test]
+    fn tombstone_skips_directory_when_descendant_path_failed() {
+        let mut store = build_fixture_store();
+        let root = store.root_id();
+        let proj = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "proj")
+            .unwrap();
+        let other = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "other")
+            .unwrap();
+
+        let plan = resolve_delete_plan(&store, &[proj.0, other.0], &[]);
+        let report = BatchOpReport {
+            succeeded: 1,
+            freed_bytes: 250,
+            bytes_processed: 250,
+            errors: vec![(r"\\?\d:\root\proj\locked.bin".into(), "access denied".into())],
+        };
+
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
+        assert_eq!(tombstoned, vec![other.0]);
+        assert!(!store.node(proj).is_tombstoned());
+        assert!(store.node(other).is_tombstoned());
+        assert_eq!(store.node(root).logical_size, 1500);
+    }
+
+    #[test]
+    fn tombstone_verifies_absence_on_disk_even_when_unlisted_in_errors() {
+        let temp_dir = std::env::temp_dir();
+        let root_str = temp_dir.to_string_lossy().into_owned();
+        let mut store = ScanStore::new(root_str, ScanMode::Win32);
+        let root = store.root_id();
+        let file_name = format!("cuadisk-keep-{}.tmp", std::process::id());
+        let file_path = temp_dir.join(&file_name);
+        std::fs::write(&file_path, b"still here").unwrap();
+
+        let node_id = store.add_node(root, &file_name, NodeFlags::empty(), 10, 4096, 1, 1, 1, 1);
+        store.finalize_aggregation();
+
+        let plan = resolve_delete_plan(&store, &[node_id.0], &[]);
+        let report = BatchOpReport {
+            succeeded: 1,
+            freed_bytes: 10,
+            bytes_processed: 10,
+            errors: Vec::new(),
+        };
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
+        let _ = std::fs::remove_file(&file_path);
+
+        assert!(tombstoned.is_empty());
+        assert!(!store.node(node_id).is_tombstoned());
     }
 
     #[test]

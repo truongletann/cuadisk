@@ -164,10 +164,12 @@ export default function App() {
       const summary = await rescanBranch(scanId, 0);
       useAppStore.getState().completeScan(summary);
     } catch (err) {
+      const message = String(err);
+      const cancelled = message.toLowerCase().includes("cancelled");
       useAppStore.getState().failScan({
         scanId,
-        cancelled: String(err).toLowerCase().includes("cancelled"),
-        message: String(err),
+        cancelled,
+        message,
       });
     }
   }, []);
