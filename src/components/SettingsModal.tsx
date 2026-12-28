@@ -3,7 +3,7 @@ import { Plus, Settings, X } from "lucide-react";
 import { t } from "../lib/i18n";
 import { isTauriRuntime, saveSettings, setExplorerContextMenu } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
-import type { AppSettings, Locale, ThemeMode } from "../types/api";
+import type { AppSettings, ThemeMode } from "../types/api";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -58,10 +58,6 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     } catch (err) {
       useAppStore.getState().setToastError(String(err));
     }
-  };
-
-  const handleLanguageChange = (language: Locale) => {
-    void persistSettings({ ...settings, language });
   };
 
   const handleThemeChange = (theme: ThemeMode) => {
@@ -158,28 +154,6 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <section className="flex flex-col gap-2">
             <div className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
               {t(locale, "settings.appearance")}
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <span>{t(locale, "settings.language")}</span>
-              <div className="fluent-segmented" role="group" aria-label={t(locale, "settings.language")}>
-                <button
-                  type="button"
-                  className="fluent-segmented-item"
-                  data-active={settings.language === "vi"}
-                  onClick={() => handleLanguageChange("vi")}
-                >
-                  {t(locale, "settings.langVi")}
-                </button>
-                <button
-                  type="button"
-                  className="fluent-segmented-item"
-                  data-active={settings.language === "en"}
-                  onClick={() => handleLanguageChange("en")}
-                >
-                  {t(locale, "settings.langEn")}
-                </button>
-              </div>
             </div>
 
             <div className="flex items-center justify-between gap-3">

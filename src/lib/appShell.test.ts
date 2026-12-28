@@ -125,7 +125,7 @@ describe("appStore multi-tab state", () => {
 
     const state = useAppStore.getState();
     expect(state.theme).toBe("light");
-    expect(state.locale).toBe("vi");
+    expect(state.locale).toBe("en");
     expect(state.sizeMode).toBe("allocated");
     expect(state.unit).toBe("mb");
   });

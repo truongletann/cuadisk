@@ -95,7 +95,6 @@ export function Toolbar({
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const locale = useAppStore((s) => s.locale);
-  const toggleLocale = useAppStore((s) => s.toggleLocale);
   const isElevated = useAppStore((s) => s.isElevated);
   const filterBarText = useAppStore((s) => s.filterBarText);
   const setFilterBarText = useAppStore((s) => s.setFilterBarText);
@@ -1350,21 +1349,6 @@ export function Toolbar({
 
         <div className="fluent-divider" />
 
-        <button
-          type="button"
-          className="fluent-btn"
-          style={{ minWidth: 36, padding: "0 6px", fontWeight: 600, fontSize: 11 }}
-          title={t(locale, "action.switchLang")}
-          aria-label={t(locale, "action.switchLang")}
-          onClick={() => {
-            toggleLocale();
-            if (isTauriRuntime() && typeof saveSettings === "function" && useAppStore.getState().settingsLoaded) {
-              void saveSettings(useAppStore.getState().settings).catch(() => {});
-            }
-          }}
-        >
-          {locale.toUpperCase()}
-        </button>
         <button
           type="button"
           className="fluent-btn fluent-btn-icon"

@@ -17,7 +17,7 @@ describe("DaisyDisk-style StagingCollector", () => {
   beforeEach(() => {
     resetAppStore();
     deleteNodesMock.mockReset();
-    useAppStore.getState().setLocale("vi");
+    useAppStore.getState().setLocale("en");
   });
 
   afterEach(() => {
@@ -72,10 +72,10 @@ describe("DaisyDisk-style StagingCollector", () => {
     });
 
     render(<StagingCollector />);
-    expect(screen.getByText(/2 mục trong giỏ/i)).toBeInTheDocument();
+    expect(screen.getByText(/2 queued/i)).toBeInTheDocument();
     expect(screen.getByText(/3\.0+ MB/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Đưa vào Recycle Bin \(2\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Recycle Bin \(2\)/i }));
 
     await waitFor(() => {
       expect(deleteNodesMock).toHaveBeenCalledWith({
@@ -110,14 +110,14 @@ describe("DaisyDisk-style StagingCollector", () => {
     });
 
     render(<StagingCollector />);
-    fireEvent.click(screen.getByRole("button", { name: /Xóa vĩnh viễn/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Delete Permanently/i }));
 
     // Modal must open before deleteNodes is invoked
     expect(deleteNodesMock).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeInTheDocument();
 
-    const confirmBtn = screen.getAllByRole("button", { name: /Xóa vĩnh viễn/i }).pop()!;
+    const confirmBtn = screen.getAllByRole("button", { name: /Delete Permanently/i }).pop()!;
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
@@ -185,11 +185,11 @@ describe("DaisyDisk-style StagingCollector", () => {
 
     render(<StagingCollector />);
     // 64 MB counted once (NOT 98 MB or 110 MB)
-    expect(screen.getByText(/Giải phóng 64\.0+ MB/i)).toBeInTheDocument();
-    expect(screen.getByText(/Đã gộp trong core47-v2/i)).toBeInTheDocument();
-    expect(screen.getByText(/Chỉ trên Cloud/i)).toBeInTheDocument();
+    expect(screen.getByText(/64\.0+ MB reclaimable/i)).toBeInTheDocument();
+    expect(screen.getByText(/Included in core47-v2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Cloud-only \(open Explorer\)/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Đưa vào Recycle Bin \(1\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Recycle Bin \(1\)/i }));
 
     await waitFor(() => {
       expect(deleteNodesMock).toHaveBeenCalledWith({

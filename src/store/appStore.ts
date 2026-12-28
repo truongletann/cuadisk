@@ -255,28 +255,28 @@ function createActions(): Omit<
     toggleTreemapDock: () => updateState((prev) => ({ treemapDockOpen: !prev.treemapDockOpen })),
     setHoveredNodeId: (hoveredNodeId) =>
       updateState((prev) => (prev.hoveredNodeId === hoveredNodeId ? {} : { hoveredNodeId })),
-    setLocale: (locale) =>
+    setLocale: () =>
       updateState((prev) => ({
-        locale,
-        settings: { ...prev.settings, language: locale },
+        locale: "en",
+        settings: { ...prev.settings, language: "en" },
       })),
     toggleLocale: () =>
-      updateState((prev) => {
-        const locale = prev.locale === "vi" ? "en" : "vi";
-        return { locale, settings: { ...prev.settings, language: locale } };
-      }),
+      updateState((prev) => ({
+        locale: "en",
+        settings: { ...prev.settings, language: "en" },
+      })),
     setActiveView: (activeView) => updateState(() => ({ activeView })),
     setFilterBarText: (filterBarText) => updateState(() => ({ filterBarText })),
     setToastError: (toastError) => updateState(() => ({ toastError })),
     setSettings: (settings) =>
       updateState(() => ({
-        settings,
+        settings: { ...settings, language: "en" },
         theme: settings.theme === "light" ? "light" : "dark",
-        locale: settings.language === "vi" ? "vi" : "en",
+        locale: "en",
       })),
     setSettingsState: (response) =>
       updateState(() => {
-        const language: Locale = response.language === "vi" ? "vi" : "en";
+        const language: Locale = "en";
         const theme: ThemeMode = response.theme === "light" ? "light" : "dark";
         return {
           locale: language,
