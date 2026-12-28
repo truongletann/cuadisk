@@ -3,6 +3,7 @@ import { FolderOpen, HardDrive, X } from "lucide-react";
 import { FolderTree } from "./components/FolderTree";
 import { RightWorkspace } from "./components/RightWorkspace";
 import { ScanTabs } from "./components/ScanTabs";
+import { SettingsModal } from "./components/SettingsModal";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { isFilterSpecEmpty } from "./lib/filter";
@@ -13,8 +14,10 @@ import {
   clearTreeFilter,
   closeScan,
   getDrives,
+  getInitialTargets,
   isElevated as fetchIsElevated,
   isTauriRuntime,
+  loadSettings,
   onOpsProgress,
   onScanComplete,
   onScanError,
@@ -49,10 +52,13 @@ export default function App() {
   const activeTab = useAppStore(getActiveTab);
 
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [leftPaneWidth, setLeftPaneWidth] = useState(DEFAULT_LEFT_PANE_PX);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
   const opClearTimerRef = useRef<number | null>(null);
+  const initialTargetsHandledRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -82,6 +88,46 @@ export default function App() {
       .catch((err) => {
         if (!disposed) store.setToastError(String(err));
       });
+
+    const settingsPromise =
+      typeof loadSettings === "function"
+        ? loadSettings()
+            .then((res) => {
+              if (!disposed) {
+                useAppStore.getState().setSettingsState(res);
+              }
+              return res.excludePatterns ?? [];
+            })
+            .catch((err) => {
+              if (!disposed) store.setToastError(String(err));
+              return useAppStore.getState().settings.excludePatterns;
+            })
+        : Promise.resolve(useAppStore.getState().settings.excludePatterns);
+
+    const targetsPromise =
+      typeof getInitialTargets === "function"
+        ? getInitialTargets().catch(() => [] as string[])
+        : Promise.resolve([] as string[]);
+
+    Promise.all([settingsPromise, targetsPromise])
+      .then(async ([excludes, targets]) => {
+        if (disposed || targets.length === 0 || initialTargetsHandledRef.current) {
+          return;
+        }
+        initialTargetsHandledRef.current = true;
+        useAppStore.getState().setSelectedTargets(targets);
+        try {
+          const scanId = await startScan(targets, true, excludes);
+          if (!disposed) {
+            useAppStore.getState().openScanTab({ scanId, targets });
+          }
+        } catch (err) {
+          if (!disposed) {
+            useAppStore.getState().setToastError(String(err));
+          }
+        }
+      })
+      .catch(() => {});
 
     Promise.all([
       onScanProgress((ev) => useAppStore.getState().updateScanProgress(ev)),
@@ -126,7 +172,8 @@ export default function App() {
       if (targets.length === 0) return;
       if (!isTauriRuntime()) return;
       try {
-        const scanId = await startScan(targets, true, []);
+        const excludes = useAppStore.getState().settings.excludePatterns;
+        const scanId = await startScan(targets, true, excludes);
         useAppStore.getState().openScanTab({ scanId, targets });
       } catch (err) {
         useAppStore.getState().setToastError(String(err));
@@ -254,6 +301,39 @@ export default function App() {
     [leftPaneWidth],
   );
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (filterInputRef.current && !filterInputRef.current.disabled) {
+          filterInputRef.current.focus();
+          filterInputRef.current.select();
+        }
+        return;
+      }
+      if (
+        e.key === "F5" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const tab = getActiveTab(useAppStore.getState());
+        if (tab && tab.status !== "scanning" && !tab.isSnapshot) {
+          e.preventDefault();
+          void handleRescan(tab.scanId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleRescan]);
+
   return (
     <div className="fluent-shell">
       <Toolbar
@@ -264,7 +344,9 @@ export default function App() {
         onRelaunchAdmin={() => void handleRelaunchAdmin()}
         onApplyFilter={(scanId, spec) => void handleApplyFilter(scanId, spec)}
         onClearFilter={(scanId) => void handleClearFilter(scanId)}
+        onSettingsClick={() => setSettingsOpen(true)}
         dropdownOpenSignal={dropdownOpenSignal}
+        filterInputRef={filterInputRef}
       />
 
       <ScanTabs
@@ -558,6 +640,8 @@ export default function App() {
       </main>
 
       <StatusBar onClearFilter={(scanId) => void handleClearFilter(scanId)} />
+
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

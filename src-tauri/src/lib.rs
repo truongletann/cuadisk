@@ -1,9 +1,86 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::Parser;
+use cuadisk_core::{is_portable_mode, load_settings, resolve_settings_path};
+
+pub mod cli;
 mod commands;
 
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
+pub fn entry() -> i32 {
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if cli::should_attach_console(&raw_args) {
+        attach_parent_console();
+    }
+
+    let args = match cli::CliArgs::try_parse_from(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            let code = err.exit_code();
+            let _ = err.print();
+            return code;
+        }
+    };
+
+    if args.is_headless() {
+        return match cli::run_headless(&args) {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("cuadisk error: {err}");
+                1
+            }
+        };
+    }
+
+    let exe_dir = commands::current_exe_dir();
+    let settings_path = resolve_settings_path(&exe_dir);
+    let portable_mode = is_portable_mode(&exe_dir);
+    let settings = load_settings(&settings_path).unwrap_or_default();
+
+    if !args.elevated_relaunch && settings.always_elevate && !commands::is_process_elevated() {
+        let mut relaunch_args = vec!["--elevated-relaunch".to_owned()];
+        relaunch_args.extend(args.targets.iter().cloned());
+        if commands::launch_elevated_self_with_args(&relaunch_args).is_ok() {
+            return 0;
+        }
+    }
+
+    run_gui(args.targets, settings_path, portable_mode);
+    0
+}
+
 pub fn run() {
+    let exe_dir = commands::current_exe_dir();
+    run_gui(
+        Vec::new(),
+        resolve_settings_path(&exe_dir),
+        is_portable_mode(&exe_dir),
+    );
+}
+
+pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mode: bool) {
     tauri::Builder::default()
-        .manage(commands::AppState::default())
+        .manage(commands::AppState::with_startup(
+            initial_targets,
+            settings_path,
+            portable_mode,
+        ))
         .invoke_handler(tauri::generate_handler![
+            commands::get_initial_targets,
+            commands::load_settings_cmd,
+            commands::save_settings_cmd,
+            commands::set_explorer_context_menu,
             commands::is_elevated,
             commands::relaunch_as_admin,
             commands::pick_folder,

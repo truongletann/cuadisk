@@ -335,3 +335,18 @@ export interface BloatItemDto {
   explanationKey: string;
   safeAction: BloatAction;
 }
+
+export interface AppSettings {
+  language: Locale;
+  theme: ThemeMode;
+  alwaysElevate: boolean;
+  excludePatterns: string[];
+  extensionGroups: Record<string, string>;
+  explorerMenuEnabled: boolean;
+  snapshotIncludeAllFiles: boolean;
+}
+
+export interface AppSettingsResponse extends AppSettings {
+  settingsPath: string;
+  portableMode: boolean;
+}

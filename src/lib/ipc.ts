@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AgeBucketDto,
+  AppSettings,
+  AppSettingsResponse,
   BloatItemDto,
   BulkOpResult,
   ChartSliceDto,
@@ -44,6 +46,22 @@ export function isTauriRuntime(): boolean {
 
 export function isElevated(): Promise<boolean> {
   return invoke<boolean>("is_elevated");
+}
+
+export function getInitialTargets(): Promise<string[]> {
+  return invoke<string[]>("get_initial_targets");
+}
+
+export function loadSettings(): Promise<AppSettingsResponse> {
+  return invoke<AppSettingsResponse>("load_settings_cmd");
+}
+
+export function saveSettings(settings: AppSettings): Promise<AppSettingsResponse> {
+  return invoke<AppSettingsResponse>("save_settings_cmd", { settings });
+}
+
+export function setExplorerContextMenu(enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("set_explorer_context_menu", { enabled });
 }
 
 export function relaunchAsAdmin(): Promise<void> {

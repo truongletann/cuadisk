@@ -112,7 +112,7 @@ fn current_epoch_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn write_atomic(dest: &Path, data: &[u8]) -> CoreResult<()> {
+pub(crate) fn write_atomic(dest: &Path, data: &[u8]) -> CoreResult<()> {
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(to_extended_path(parent))?;

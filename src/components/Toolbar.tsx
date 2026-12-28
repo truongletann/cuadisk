@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import {
   Camera,
   ChevronDown,
@@ -41,6 +41,7 @@ import {
   openSnapshotTab,
   pickOpenFile,
   pickSaveFile,
+  saveSettings,
   saveSnapshot,
 } from "../lib/ipc";
 import { getActiveTab, useAppStore } from "../store/appStore";
@@ -59,6 +60,7 @@ export interface ToolbarProps {
   onSnapshotClick?: () => void;
   onSettingsClick?: () => void;
   dropdownOpenSignal?: number;
+  filterInputRef?: RefObject<HTMLInputElement | null>;
 }
 
 function capacityLevel(percentUsed: number): "ok" | "warn" | "danger" {
@@ -79,6 +81,7 @@ export function Toolbar({
   onSnapshotClick,
   onSettingsClick,
   dropdownOpenSignal = 0,
+  filterInputRef,
 }: ToolbarProps) {
   const drives = useAppStore((s) => s.drives);
   const selectedTargets = useAppStore((s) => s.selectedTargets);
@@ -94,6 +97,7 @@ export function Toolbar({
   const isElevated = useAppStore((s) => s.isElevated);
   const filterBarText = useAppStore((s) => s.filterBarText);
   const setFilterBarText = useAppStore((s) => s.setFilterBarText);
+  const settingsSnapshotDefault = useAppStore((s) => s.settings.snapshotIncludeAllFiles);
   const activeTab = useAppStore(getActiveTab);
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -110,8 +114,12 @@ export function Toolbar({
   const advRegexId = useId();
 
   const [snapshotOpen, setSnapshotOpen] = useState(false);
-  const [includeAllFiles, setIncludeAllFiles] = useState(false);
+  const [includeAllFiles, setIncludeAllFiles] = useState(settingsSnapshotDefault);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
+
+  useEffect(() => {
+    setIncludeAllFiles(settingsSnapshotDefault);
+  }, [settingsSnapshotDefault]);
   const [topChangesOpen, setTopChangesOpen] = useState(false);
   const snapshotRef = useRef<HTMLDivElement>(null);
   const topChangesRef = useRef<HTMLDivElement>(null);
@@ -711,6 +719,7 @@ export function Toolbar({
             }}
           />
           <input
+            ref={filterInputRef}
             type="text"
             className="fluent-input"
             style={{
@@ -1272,7 +1281,12 @@ export function Toolbar({
           style={{ minWidth: 36, padding: "0 6px", fontWeight: 600, fontSize: 11 }}
           title={t(locale, "action.switchLang")}
           aria-label={t(locale, "action.switchLang")}
-          onClick={toggleLocale}
+          onClick={() => {
+            toggleLocale();
+            if (isTauriRuntime() && typeof saveSettings === "function" && useAppStore.getState().settingsLoaded) {
+              void saveSettings(useAppStore.getState().settings).catch(() => {});
+            }
+          }}
         >
           {locale.toUpperCase()}
         </button>
@@ -1283,7 +1297,12 @@ export function Toolbar({
           aria-label={
             theme === "dark" ? t(locale, "action.themeLight") : t(locale, "action.themeDark")
           }
-          onClick={toggleTheme}
+          onClick={() => {
+            toggleTheme();
+            if (isTauriRuntime() && typeof saveSettings === "function" && useAppStore.getState().settingsLoaded) {
+              void saveSettings(useAppStore.getState().settings).catch(() => {});
+            }
+          }}
         >
           {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
         </button>

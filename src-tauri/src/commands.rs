@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,15 +11,18 @@ use cuadisk_core::{
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    import_wiztree_csv, inspect_bloat_from_cache, inspect_windows_bloat, list_drives,
-    load_snapshot, open_in_explorer, open_terminal_at, prepare_snapshot,
-    scan_owners_from_candidates, scan_targets, search_nodes_with_preset, show_properties_dialog,
-    smart_select, snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, BatchOpReport,
-    BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode,
-    DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto, FilterSpec,
-    FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult, ScanCancelToken,
-    ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode, SmartSelectRule,
-    SnapshotMeta, SortColumn, SortDir, StructureMode, TopChildPreview, TreemapRectDto,
+    import_wiztree_csv, inspect_bloat_from_cache, inspect_windows_bloat,
+    is_explorer_context_menu_enabled, is_portable_mode, list_drives, load_settings, load_snapshot,
+    open_in_explorer, open_terminal_at, prepare_snapshot, resolve_settings_path, save_settings,
+    scan_owners_from_candidates, scan_targets, search_nodes_with_preset,
+    set_explorer_context_menu as core_set_explorer_context_menu, show_properties_dialog,
+    smart_select, snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, AppSettings,
+    BatchOpReport, BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField,
+    DeleteMode, DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto,
+    FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult,
+    ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode,
+    SmartSelectRule, SnapshotMeta, SortColumn, SortDir, StructureMode, TopChildPreview,
+    TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -34,7 +37,6 @@ pub struct ScanEntry {
     pub is_snapshot: bool,
 }
 
-#[derive(Default)]
 pub struct AppState {
     next_scan_id: AtomicU64,
     next_op_id: AtomicU64,
@@ -42,9 +44,47 @@ pub struct AppState {
     active_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
     active_dup_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
     active_owner_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
+    initial_targets: Mutex<Vec<String>>,
+    settings_path: PathBuf,
+    portable_mode: bool,
+    settings_lock: Mutex<()>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let exe_dir = current_exe_dir();
+        Self::with_startup(
+            Vec::new(),
+            resolve_settings_path(&exe_dir),
+            is_portable_mode(&exe_dir),
+        )
+    }
 }
 
 impl AppState {
+    pub fn with_startup(
+        initial_targets: Vec<String>,
+        settings_path: PathBuf,
+        portable_mode: bool,
+    ) -> Self {
+        let cleaned_targets: Vec<String> = initial_targets
+            .into_iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        Self {
+            next_scan_id: AtomicU64::new(0),
+            next_op_id: AtomicU64::new(0),
+            scans: RwLock::new(HashMap::new()),
+            active_scans: RwLock::new(HashMap::new()),
+            active_dup_scans: RwLock::new(HashMap::new()),
+            active_owner_scans: RwLock::new(HashMap::new()),
+            initial_targets: Mutex::new(cleaned_targets),
+            settings_path,
+            portable_mode,
+            settings_lock: Mutex::new(()),
+        }
+    }
     fn alloc_scan_id(&self) -> String {
         let id = self.next_scan_id.fetch_add(1, Ordering::Relaxed) + 1;
         format!("scan-{id}")
@@ -629,8 +669,15 @@ fn validate_scope(store: &ScanStore, node_id: u32) -> CoreResult<NodeId> {
     Ok(id)
 }
 
+pub(crate) fn current_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 #[cfg(windows)]
-fn is_process_elevated() -> bool {
+pub(crate) fn is_process_elevated() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -657,8 +704,46 @@ fn is_process_elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_process_elevated() -> bool {
+pub(crate) fn is_process_elevated() -> bool {
     false
+}
+
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+pub(crate) fn format_windows_cmd_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_win_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(windows)]
@@ -667,7 +752,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn launch_elevated_self() -> Result<(), String> {
+pub(crate) fn launch_elevated_self_with_args(args: &[String]) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -676,13 +761,17 @@ fn launch_elevated_self() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("failed to get executable path: {e}"))?;
     let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let verb_wide = to_wide_null("runas");
+    let params_str = format_windows_cmd_args(args);
+    let params_wide = (!params_str.is_empty()).then(|| to_wide_null(&params_str));
 
     let handle = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb_wide.as_ptr()),
             PCWSTR(exe_wide.as_ptr()),
-            PCWSTR::null(),
+            params_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
@@ -698,8 +787,12 @@ fn launch_elevated_self() -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn launch_elevated_self() -> Result<(), String> {
+pub(crate) fn launch_elevated_self_with_args(_args: &[String]) -> Result<(), String> {
     Err("UAC elevation is only supported on Windows".into())
+}
+
+fn launch_elevated_self() -> Result<(), String> {
+    launch_elevated_self_with_args(&["--elevated-relaunch".to_owned()])
 }
 
 #[cfg(windows)]
@@ -924,6 +1017,77 @@ fn open_file_dialog(filter_name: &str, filter_ext: &str) -> Result<Option<String
 #[cfg(not(windows))]
 fn open_file_dialog(_filter_name: &str, _filter_ext: &str) -> Result<Option<String>, String> {
     Err("native open picker is only supported on Windows".into())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettingsResponse {
+    #[serde(flatten)]
+    pub settings: AppSettings,
+    pub settings_path: String,
+    pub portable_mode: bool,
+}
+
+#[tauri::command]
+pub fn get_initial_targets(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .initial_targets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+pub fn load_settings_cmd(state: State<'_, AppState>) -> CoreResult<AppSettingsResponse> {
+    let _guard = state.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = load_settings(&state.settings_path)?;
+    settings.explorer_menu_enabled = is_explorer_context_menu_enabled();
+    Ok(AppSettingsResponse {
+        settings,
+        settings_path: state.settings_path.to_string_lossy().into_owned(),
+        portable_mode: state.portable_mode,
+    })
+}
+
+#[tauri::command]
+pub fn save_settings_cmd(
+    state: State<'_, AppState>,
+    mut settings: AppSettings,
+) -> CoreResult<AppSettingsResponse> {
+    let _guard = state.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+    settings.exclude_patterns = settings
+        .exclude_patterns
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if settings.language != "vi" && settings.language != "en" {
+        settings.language = "vi".to_owned();
+    }
+    if settings.theme != "dark" && settings.theme != "light" {
+        settings.theme = "dark".to_owned();
+    }
+    save_settings(&state.settings_path, &settings)?;
+    Ok(AppSettingsResponse {
+        settings,
+        settings_path: state.settings_path.to_string_lossy().into_owned(),
+        portable_mode: state.portable_mode,
+    })
+}
+
+#[tauri::command]
+pub fn set_explorer_context_menu(state: State<'_, AppState>, enabled: bool) -> CoreResult<bool> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| CoreError::Other(format!("failed to resolve current_exe: {e}")))?;
+    core_set_explorer_context_menu(enabled, &exe_path)?;
+    let _guard = state.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.settings_path.exists() {
+        if let Ok(mut current) = load_settings(&state.settings_path) {
+            current.explorer_menu_enabled = enabled;
+            let _ = save_settings(&state.settings_path, &current);
+        }
+    }
+    Ok(is_explorer_context_menu_enabled())
 }
 
 #[tauri::command]
@@ -2989,5 +3153,18 @@ mod tests {
         });
         write_unpoison(&state.scans).insert(scan_id.clone(), entry);
         assert!(state.get_scan(&scan_id).unwrap().is_snapshot);
+    }
+
+    #[test]
+    fn windows_cmd_args_quoting_handles_trailing_backslashes_and_spaces() {
+        let formatted = format_windows_cmd_args(&[
+            "--elevated-relaunch".into(),
+            r"C:\".into(),
+            r"D:\My Projects\App\".into(),
+        ]);
+        assert_eq!(
+            formatted,
+            r#"--elevated-relaunch C:\ "D:\My Projects\App\\""#
+        );
     }
 }

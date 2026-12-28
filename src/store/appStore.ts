@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { buildTabLabel } from "../lib/format";
 import type {
+  AppSettings,
+  AppSettingsResponse,
   DriveInfo,
   FilterSpec,
   Locale,
@@ -58,6 +60,10 @@ export interface AppStoreState {
   filterBarText: string;
   activeOp: OpsProgressEvent | null;
   toastError: string | null;
+  settings: AppSettings;
+  settingsPath: string;
+  portableMode: boolean;
+  settingsLoaded: boolean;
 
   setDrives: (drives: DriveInfo[]) => void;
   setIsElevated: (elevated: boolean) => void;
@@ -72,6 +78,8 @@ export interface AppStoreState {
   setActiveView: (view: ViewTab) => void;
   setFilterBarText: (text: string) => void;
   setToastError: (message: string | null) => void;
+  setSettings: (settings: AppSettings) => void;
+  setSettingsState: (response: AppSettingsResponse) => void;
 
   openScanTab: (payload: { scanId: string; targets: string[] }) => string;
   markTabScanning: (scanId: string) => void;
@@ -138,6 +146,18 @@ function createInitialData() {
     filterBarText: "",
     activeOp: null as OpsProgressEvent | null,
     toastError: null as string | null,
+    settings: {
+      language: "vi" as Locale,
+      theme: "dark" as ThemeMode,
+      alwaysElevate: false,
+      excludePatterns: [] as string[],
+      extensionGroups: {} as Record<string, string>,
+      explorerMenuEnabled: false,
+      snapshotIncludeAllFiles: false,
+    } as AppSettings,
+    settingsPath: "",
+    portableMode: false,
+    settingsLoaded: false,
   };
 }
 
@@ -178,15 +198,56 @@ function createActions(): Omit<
 
     setSizeMode: (sizeMode) => updateState(() => ({ sizeMode })),
     setUnit: (unit) => updateState(() => ({ unit })),
-    setTheme: (theme) => updateState(() => ({ theme })),
+    setTheme: (theme) =>
+      updateState((prev) => ({
+        theme,
+        settings: { ...prev.settings, theme },
+      })),
     toggleTheme: () =>
-      updateState((prev) => ({ theme: prev.theme === "dark" ? "light" : "dark" })),
-    setLocale: (locale) => updateState(() => ({ locale })),
+      updateState((prev) => {
+        const theme = prev.theme === "dark" ? "light" : "dark";
+        return { theme, settings: { ...prev.settings, theme } };
+      }),
+    setLocale: (locale) =>
+      updateState((prev) => ({
+        locale,
+        settings: { ...prev.settings, language: locale },
+      })),
     toggleLocale: () =>
-      updateState((prev) => ({ locale: prev.locale === "vi" ? "en" : "vi" })),
+      updateState((prev) => {
+        const locale = prev.locale === "vi" ? "en" : "vi";
+        return { locale, settings: { ...prev.settings, language: locale } };
+      }),
     setActiveView: (activeView) => updateState(() => ({ activeView })),
     setFilterBarText: (filterBarText) => updateState(() => ({ filterBarText })),
     setToastError: (toastError) => updateState(() => ({ toastError })),
+    setSettings: (settings) =>
+      updateState(() => ({
+        settings,
+        theme: settings.theme === "light" ? "light" : "dark",
+        locale: settings.language === "en" ? "en" : "vi",
+      })),
+    setSettingsState: (response) =>
+      updateState(() => {
+        const language: Locale = response.language === "en" ? "en" : "vi";
+        const theme: ThemeMode = response.theme === "light" ? "light" : "dark";
+        return {
+          locale: language,
+          theme,
+          settings: {
+            language,
+            theme,
+            alwaysElevate: Boolean(response.alwaysElevate),
+            excludePatterns: response.excludePatterns ?? [],
+            extensionGroups: response.extensionGroups ?? {},
+            explorerMenuEnabled: Boolean(response.explorerMenuEnabled),
+            snapshotIncludeAllFiles: Boolean(response.snapshotIncludeAllFiles),
+          },
+          settingsPath: response.settingsPath ?? "",
+          portableMode: Boolean(response.portableMode),
+          settingsLoaded: true,
+        };
+      }),
 
     openScanTab: ({ scanId, targets }) => {
       const cleaned = targets.map((t) => t.trim()).filter(Boolean);
