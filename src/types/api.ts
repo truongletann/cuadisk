@@ -35,6 +35,9 @@ export type SortDir = "asc" | "desc";
 export type SearchPreset = "largest" | "oldest" | "temp" | "custom";
 export type DateField = "modified" | "created" | "accessed";
 export type DeleteMode = "recycleBin" | "permanent";
+export type BulkOpMode = "move" | "copy" | "zip";
+export type ConflictPolicy = "skip" | "autoRename" | "overwrite";
+export type StructureMode = "flatten" | { preserveRelative: string };
 
 export const NODE_FLAGS = {
   DIR: 1 << 0,
@@ -213,6 +216,12 @@ export interface OpsProgressEvent {
 }
 
 export interface DeleteNodesResult {
+  report: BatchOpReport;
+  tombstonedNodeIds: number[];
+  summary: ScanSummaryDto;
+}
+
+export interface BulkOpResult {
   report: BatchOpReport;
   tombstonedNodeIds: number[];
   summary: ScanSummaryDto;

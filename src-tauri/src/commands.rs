@@ -4,17 +4,18 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
-    collect_duplicate_candidates, compute_charts as core_compute_charts,
+    bulk_transfer, bulk_zip, collect_duplicate_candidates, compute_charts as core_compute_charts,
     compute_treemap as core_compute_treemap, deduplicate_hardlink_detailed, delete_paths,
     find_dev_artifacts, find_duplicates_from_candidates,
     get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_tree_children as core_get_tree_children, list_drives, open_in_explorer, open_terminal_at,
     scan_targets, search_nodes_with_preset, show_properties_dialog, smart_select, AgeBucketDto,
-    BatchOpReport, ChartSliceDto, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
-    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto,
-    PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset,
-    SizeMode, SmartSelectRule, SortColumn, SortDir, TopChildPreview, TreemapRectDto,
+    BatchOpReport, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode,
+    DevArtifactDto, DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId,
+    NodeRowDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore,
+    SearchPreset, SizeMode, SmartSelectRule, SortColumn, SortDir, StructureMode, TopChildPreview,
+    TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -276,6 +277,14 @@ pub struct OpsProgressEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteNodesResult {
+    pub report: BatchOpReport,
+    pub tombstoned_node_ids: Vec<u32>,
+    pub summary: ScanSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkOpResult {
     pub report: BatchOpReport,
     pub tombstoned_node_ids: Vec<u32>,
     pub summary: ScanSummaryDto,
@@ -610,31 +619,59 @@ fn launch_elevated_self() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn open_folder_dialog() -> Result<Option<String>, String> {
-    use windows::Win32::Foundation::{ERROR_CANCELLED, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
-    };
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-        SIGDN_FILESYSPATH,
-    };
+struct ComAptGuard(bool);
 
-    struct ComGuard(bool);
-    impl Drop for ComGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
+#[cfg(windows)]
+impl Drop for ComAptGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
         }
     }
+}
+
+#[cfg(windows)]
+fn init_sta_com() -> Result<ComAptGuard, String> {
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     if hr != S_OK && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
         return Err(format!("COM initialization failed (0x{:08x})", hr.0 as u32));
     }
-    let _guard = ComGuard(hr == S_OK || hr == S_FALSE);
+    Ok(ComAptGuard(hr == S_OK || hr == S_FALSE))
+}
+
+#[cfg(windows)]
+fn shell_item_to_fs_path(
+    item: &windows::Win32::UI::Shell::IShellItem,
+) -> Result<String, String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
+
+    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+        .map_err(|e| format!("failed to resolve selected path: {e}"))?;
+    let mut len = 0usize;
+    unsafe {
+        while *raw.0.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw.0, len);
+        let path = String::from_utf16_lossy(slice);
+        CoTaskMemFree(Some(raw.0.cast()));
+        Ok(path)
+    }
+}
+
+#[cfg(windows)]
+fn open_folder_dialog() -> Result<Option<String>, String> {
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+    };
+
+    let _guard = init_sta_com()?;
 
     let dialog: IFileOpenDialog =
         unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
@@ -653,24 +690,96 @@ fn open_folder_dialog() -> Result<Option<String>, String> {
 
     let item = unsafe { dialog.GetResult() }
         .map_err(|e| format!("failed to read selected folder: {e}"))?;
-    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
-        .map_err(|e| format!("failed to resolve selected folder path: {e}"))?;
-
-    let mut len = 0usize;
-    unsafe {
-        while *raw.0.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(raw.0, len);
-        let path = String::from_utf16_lossy(slice);
-        CoTaskMemFree(Some(raw.0.cast()));
-        Ok(Some(path))
-    }
+    shell_item_to_fs_path(&item).map(Some)
 }
 
 #[cfg(not(windows))]
 fn open_folder_dialog() -> Result<Option<String>, String> {
     Err("native folder picker is only supported on Windows".into())
+}
+
+#[cfg(windows)]
+fn open_save_file_dialog(
+    default_name: &str,
+    filter_name: &str,
+    filter_ext: &str,
+) -> Result<Option<String>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileSaveDialog, IFileSaveDialog, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+        FOS_PATHMUSTEXIST,
+    };
+
+    let _guard = init_sta_com()?;
+
+    let dialog: IFileSaveDialog =
+        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create save dialog: {e}"))?;
+    let opts = unsafe { dialog.GetOptions() }
+        .map_err(|e| format!("failed to read save dialog options: {e}"))?;
+    unsafe {
+        dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT)
+    }
+    .map_err(|e| format!("failed to configure save dialog: {e}"))?;
+
+    let ext_clean = filter_ext.trim().trim_start_matches('*').trim_start_matches('.');
+    if !ext_clean.is_empty() {
+        let label = if filter_name.trim().is_empty() {
+            format!("{ext_clean} files")
+        } else {
+            filter_name.trim().to_owned()
+        };
+        let label_wide = to_wide_null(&label);
+        let spec_wide = to_wide_null(&format!("*.{ext_clean}"));
+        let ext_wide = to_wide_null(ext_clean);
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(label_wide.as_ptr()),
+            pszSpec: PCWSTR(spec_wide.as_ptr()),
+        }];
+        unsafe {
+            dialog
+                .SetFileTypes(&filters)
+                .map_err(|e| format!("failed to set save dialog file types: {e}"))?;
+            dialog
+                .SetFileTypeIndex(1)
+                .map_err(|e| format!("failed to select save dialog file type: {e}"))?;
+            dialog
+                .SetDefaultExtension(PCWSTR(ext_wide.as_ptr()))
+                .map_err(|e| format!("failed to set default extension: {e}"))?;
+        }
+    }
+
+    if !default_name.trim().is_empty() {
+        let name_wide = to_wide_null(default_name.trim());
+        unsafe {
+            dialog
+                .SetFileName(PCWSTR(name_wide.as_ptr()))
+                .map_err(|e| format!("failed to set default file name: {e}"))?;
+        }
+    }
+
+    if let Err(err) = unsafe { dialog.Show(None) } {
+        if err.code() == ERROR_CANCELLED.to_hresult() {
+            return Ok(None);
+        }
+        return Err(format!("save dialog failed: {err}"));
+    }
+
+    let item = unsafe { dialog.GetResult() }
+        .map_err(|e| format!("failed to read selected save path: {e}"))?;
+    shell_item_to_fs_path(&item).map(Some)
+}
+
+#[cfg(not(windows))]
+fn open_save_file_dialog(
+    _default_name: &str,
+    _filter_name: &str,
+    _filter_ext: &str,
+) -> Result<Option<String>, String> {
+    Err("native save picker is only supported on Windows".into())
 }
 
 #[tauri::command]
@@ -693,6 +802,19 @@ pub async fn pick_folder() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(open_folder_dialog)
         .await
         .map_err(|e| format!("folder picker task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pick_save_file(
+    default_name: String,
+    filter_name: String,
+    filter_ext: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_save_file_dialog(&default_name, &filter_name, &filter_ext)
+    })
+    .await
+    .map_err(|e| format!("save file picker task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1241,6 +1363,232 @@ pub async fn delete_nodes(
     };
 
     Ok(DeleteNodesResult {
+        report,
+        tombstoned_node_ids,
+        summary,
+    })
+}
+
+async fn run_bulk_transfer_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_ids: Vec<u32>,
+    dest_dir: String,
+    is_move: bool,
+    structure: StructureMode,
+    conflict: ConflictPolicy,
+) -> CoreResult<BulkOpResult> {
+    let entry = state.get_scan(&scan_id)?;
+    let plan = {
+        let store = read_unpoison(&entry.store);
+        resolve_delete_plan(&store, &node_ids, &[])
+    };
+
+    if plan.paths.is_empty() {
+        let store = read_unpoison(&entry.store);
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        return Ok(BulkOpResult {
+            report: BatchOpReport::default(),
+            tombstoned_node_ids: Vec::new(),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+        });
+    }
+
+    let op_id = state.alloc_op_id();
+    let op_name = if is_move { "move" } else { "copy" };
+    let cancel = ScanCancelToken::new();
+    let total = plan.paths.len();
+    let paths_for_worker = plan.paths.clone();
+    let cancel_for_worker = cancel.clone();
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+    let worker_op_id = op_id.clone();
+
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        bulk_transfer(
+            &paths_for_worker,
+            &dest_dir,
+            is_move,
+            &structure,
+            conflict,
+            &cancel_for_worker,
+            |processed, bytes_processed, current_path| {
+                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let is_edge = processed == 0 || processed >= total;
+                if is_edge || last.elapsed() >= PROGRESS_THROTTLE {
+                    *last = Instant::now();
+                    let _ = worker_app.emit(
+                        "ops:progress",
+                        OpsProgressEvent {
+                            op_id: worker_op_id.clone(),
+                            operation: op_name.into(),
+                            scan_id: worker_scan_id.clone(),
+                            processed,
+                            total,
+                            freed_bytes: bytes_processed,
+                            current_path: current_path.to_owned(),
+                        },
+                    );
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("{op_name} task failed: {e}")))?;
+
+    let _ = app.emit(
+        "ops:progress",
+        OpsProgressEvent {
+            op_id,
+            operation: op_name.into(),
+            scan_id: scan_id.clone(),
+            processed: total,
+            total,
+            freed_bytes: report.bytes_processed,
+            current_path: String::new(),
+        },
+    );
+
+    let (tombstoned_node_ids, summary) = {
+        let mut store = write_unpoison(&entry.store);
+        let tombstoned = if is_move {
+            tombstone_deleted_nodes(&mut store, &plan, &report)
+        } else {
+            Vec::new()
+        };
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        (tombstoned, summary)
+    };
+
+    Ok(BulkOpResult {
+        report,
+        tombstoned_node_ids,
+        summary,
+    })
+}
+
+#[tauri::command]
+pub async fn move_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_ids: Vec<u32>,
+    dest_dir: String,
+    structure: StructureMode,
+    conflict: ConflictPolicy,
+) -> CoreResult<BulkOpResult> {
+    run_bulk_transfer_cmd(app, state, scan_id, node_ids, dest_dir, true, structure, conflict).await
+}
+
+#[tauri::command]
+pub async fn copy_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_ids: Vec<u32>,
+    dest_dir: String,
+    structure: StructureMode,
+    conflict: ConflictPolicy,
+) -> CoreResult<BulkOpResult> {
+    run_bulk_transfer_cmd(app, state, scan_id, node_ids, dest_dir, false, structure, conflict).await
+}
+
+#[tauri::command]
+pub async fn zip_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_ids: Vec<u32>,
+    dest_zip: String,
+    structure: StructureMode,
+    delete_originals_after_verify: bool,
+) -> CoreResult<BulkOpResult> {
+    let entry = state.get_scan(&scan_id)?;
+    let plan = {
+        let store = read_unpoison(&entry.store);
+        resolve_delete_plan(&store, &node_ids, &[])
+    };
+
+    if plan.paths.is_empty() {
+        let store = read_unpoison(&entry.store);
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        return Ok(BulkOpResult {
+            report: BatchOpReport::default(),
+            tombstoned_node_ids: Vec::new(),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+        });
+    }
+
+    let op_id = state.alloc_op_id();
+    let cancel = ScanCancelToken::new();
+    let total = plan.paths.len();
+    let paths_for_worker = plan.paths.clone();
+    let cancel_for_worker = cancel.clone();
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+    let worker_op_id = op_id.clone();
+
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        bulk_zip(
+            &paths_for_worker,
+            &dest_zip,
+            &structure,
+            delete_originals_after_verify,
+            &cancel_for_worker,
+            |processed, bytes_processed, current_path| {
+                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let is_edge = processed == 0 || processed >= total;
+                if is_edge || last.elapsed() >= PROGRESS_THROTTLE {
+                    *last = Instant::now();
+                    let _ = worker_app.emit(
+                        "ops:progress",
+                        OpsProgressEvent {
+                            op_id: worker_op_id.clone(),
+                            operation: "zip".into(),
+                            scan_id: worker_scan_id.clone(),
+                            processed,
+                            total,
+                            freed_bytes: bytes_processed,
+                            current_path: current_path.to_owned(),
+                        },
+                    );
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("zip task failed: {e}")))?;
+
+    let _ = app.emit(
+        "ops:progress",
+        OpsProgressEvent {
+            op_id,
+            operation: "zip".into(),
+            scan_id: scan_id.clone(),
+            processed: total,
+            total,
+            freed_bytes: report.bytes_processed,
+            current_path: String::new(),
+        },
+    );
+
+    let (tombstoned_node_ids, summary) = {
+        let mut store = write_unpoison(&entry.store);
+        let tombstoned = if delete_originals_after_verify {
+            tombstone_deleted_nodes(&mut store, &plan, &report)
+        } else {
+            Vec::new()
+        };
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        (tombstoned, summary)
+    };
+
+    Ok(BulkOpResult {
         report,
         tombstoned_node_ids,
         summary,
@@ -1897,5 +2245,67 @@ mod tests {
         store.mark_hardlink_deduped(b_id);
         assert!(!store.node(a_id).flags.contains(NodeFlags::HARDLINK_DEDUPED));
         assert!(store.node(b_id).flags.contains(NodeFlags::HARDLINK_DEDUPED));
+    }
+
+    #[test]
+    fn bulk_move_and_verified_zip_tombstone_only_removed_nodes_in_store() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "cuadisk-bulk-cmd-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let root_dir = base_dir.join("workspace");
+        let dest_dir = base_dir.join("dest");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&dest_dir).unwrap();
+
+        let moved_path = root_dir.join("moved.txt");
+        let skipped_path = root_dir.join("skipped.txt");
+        let zipped_path = root_dir.join("zipped.txt");
+        std::fs::write(&moved_path, b"12345").unwrap();
+        std::fs::write(&skipped_path, b"67890").unwrap();
+        std::fs::write(&zipped_path, b"abcde").unwrap();
+        // Pre-create skipped.txt in dest so Skip leaves original on disk.
+        std::fs::write(dest_dir.join("skipped.txt"), b"existing").unwrap();
+
+        let mut store = ScanStore::new(root_dir.to_string_lossy().into_owned(), ScanMode::Win32);
+        let root = store.root_id();
+        let moved_id = store.add_node(root, "moved.txt", NodeFlags::empty(), 5, 4096, 1, 1, 1, 1);
+        let skipped_id = store.add_node(root, "skipped.txt", NodeFlags::empty(), 5, 4096, 1, 1, 1, 1);
+        let zipped_id = store.add_node(root, "zipped.txt", NodeFlags::empty(), 5, 4096, 1, 1, 1, 1);
+        store.finalize_aggregation();
+
+        let move_plan = resolve_delete_plan(&store, &[moved_id.0, skipped_id.0], &[]);
+        let move_report = bulk_transfer(
+            &move_plan.paths,
+            &dest_dir.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::Skip,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(move_report.errors.is_empty());
+        let moved_tombstones = tombstone_deleted_nodes(&mut store, &move_plan, &move_report);
+        assert_eq!(moved_tombstones, vec![moved_id.0]);
+        assert!(store.node(moved_id).is_tombstoned());
+        assert!(!store.node(skipped_id).is_tombstoned());
+
+        let zip_path = base_dir.join("archive.zip");
+        let zip_plan = resolve_delete_plan(&store, &[zipped_id.0], &[]);
+        let zip_report = bulk_zip(
+            &zip_plan.paths,
+            &zip_path.to_string_lossy(),
+            &StructureMode::Flatten,
+            true,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(zip_report.errors.is_empty());
+        let zip_tombstones = tombstone_deleted_nodes(&mut store, &zip_plan, &zip_report);
+        let _ = std::fs::remove_dir_all(&base_dir);
+        assert_eq!(zip_tombstones, vec![zipped_id.0]);
+        assert!(store.node(zipped_id).is_tombstoned());
+        assert_eq!(store.node(root).logical_size, 5);
     }
 }

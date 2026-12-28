@@ -96,10 +96,20 @@ export function StatusBar({ onClearFilter }: StatusBarProps) {
         <>
           <span className="fluent-status-sep" />
           <span className="num" style={{ textAlign: "left", color: "var(--status-warn)" }}>
-            {t(locale, "status.deleting", {
-              processed: activeOp.processed,
-              total: activeOp.total,
-            })}
+            {t(
+              locale,
+              activeOp.operation === "move"
+                ? "status.moving"
+                : activeOp.operation === "copy"
+                  ? "status.copying"
+                  : activeOp.operation === "zip"
+                    ? "status.zipping"
+                    : "status.deleting",
+              {
+                processed: activeOp.processed,
+                total: activeOp.total,
+              },
+            )}
           </span>
         </>
       )}

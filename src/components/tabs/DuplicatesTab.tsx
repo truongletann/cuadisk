@@ -23,12 +23,14 @@ import {
 } from "../../lib/ipc";
 import { useAppStore } from "../../store/appStore";
 import type {
+  BulkOpMode,
   DeleteMode,
   DuplicateGroupDto,
   DuplicateProgressEvent,
   HardlinkGroupRequest,
   SmartSelectRule,
 } from "../../types/api";
+import { BulkOpsModal, type BulkTargetItem } from "../BulkOpsModal";
 import { ConfirmDeleteModal, type DeletePreviewTarget } from "../ContextMenu";
 
 export interface DuplicatesTabProps {
@@ -206,6 +208,10 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
 
   const [pendingPermanent, setPendingPermanent] = useState<DeletePreviewTarget[] | null>(null);
   const [allCopiesModalMode, setAllCopiesModalMode] = useState<DeleteMode | null>(null);
+  const [bulkMode, setBulkMode] = useState<BulkOpMode | null>(null);
+  const rootPath = useAppStore(
+    (s) => s.tabs.find((tab) => tab.id === tabId)?.rootPath ?? "",
+  );
 
   const scanGenRef = useRef(0);
   const isScanningRef = useRef(false);
@@ -737,8 +743,9 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
             type="button"
             className="fluent-btn"
             style={{ height: 22, fontSize: 11 }}
-            disabled
-            title={t(locale, "search.bulkHook")}
+            disabled={summaryStats.selectedCount === 0 || busyOp || scanning}
+            title={t(locale, "search.bulkMove")}
+            onClick={() => setBulkMode("move")}
           >
             <FolderInput size={11} />
             {t(locale, "search.bulkMove")}
@@ -972,6 +979,20 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
           if (pendingPermanent) {
             void executeDelete(pendingPermanent, "permanent");
           }
+        }}
+      />
+
+      <BulkOpsModal
+        mode={bulkMode}
+        tabId={tabId}
+        scanId={scanId}
+        rootPath={rootPath}
+        targets={summaryStats.selectedTargets.filter(
+          (item): item is BulkTargetItem => item.nodeId != null,
+        )}
+        onClose={() => setBulkMode(null)}
+        onComplete={(result) => {
+          pruneRemovedNodes(result.tombstonedNodeIds);
         }}
       />
     </div>

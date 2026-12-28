@@ -2,7 +2,9 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   AlertTriangle,
+  Archive,
   Copy,
+  FolderInput,
   FolderOpen,
   Info,
   RefreshCw,
@@ -19,7 +21,7 @@ import {
   showProperties,
 } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
-import type { DeleteMode, NodeRowDto } from "../types/api";
+import type { BulkOpMode, BulkOpResult, DeleteMode, NodeRowDto } from "../types/api";
 import { activeRowBytes, getParentDir } from "./gridHelpers";
 
 export interface ContextMenuState {
@@ -38,6 +40,9 @@ export interface ContextMenuProps {
   onCopyPath: (targets: NodeRowDto[]) => void;
   onShowProperties: (target: NodeRowDto) => void;
   onRescanFolder: (target: NodeRowDto) => void;
+  onMove?: (targets: NodeRowDto[]) => void;
+  onCopy?: (targets: NodeRowDto[]) => void;
+  onZip?: (targets: NodeRowDto[]) => void;
   onRecycleBin: (targets: NodeRowDto[]) => void;
   onDeletePermanent: (targets: NodeRowDto[]) => void;
 }
@@ -51,6 +56,9 @@ export function ContextMenu({
   onCopyPath,
   onShowProperties,
   onRescanFolder,
+  onMove,
+  onCopy,
+  onZip,
   onRecycleBin,
   onDeletePermanent,
 }: ContextMenuProps) {
@@ -178,6 +186,57 @@ export function ContextMenu({
         <RefreshCw size={13} />
         <span>{t(locale, "ctx.rescanFolder")}</span>
       </button>
+
+      {(onMove || onCopy || onZip) && (
+        <>
+          <div className="fluent-menu-sep" role="separator" />
+          {onMove && (
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              disabled={deleteDisabled}
+              onClick={() => {
+                onMove(deletable);
+                onClose();
+              }}
+            >
+              <FolderInput size={13} />
+              <span>{t(locale, "ctx.moveTo")}</span>
+            </button>
+          )}
+          {onCopy && (
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              disabled={deleteDisabled}
+              onClick={() => {
+                onCopy(deletable);
+                onClose();
+              }}
+            >
+              <Copy size={13} />
+              <span>{t(locale, "ctx.copyTo")}</span>
+            </button>
+          )}
+          {onZip && (
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              disabled={deleteDisabled}
+              onClick={() => {
+                onZip(deletable);
+                onClose();
+              }}
+            >
+              <Archive size={13} />
+              <span>{t(locale, "ctx.zipSelected")}</span>
+            </button>
+          )}
+        </>
+      )}
 
       <div className="fluent-menu-sep" role="separator" />
 
@@ -387,6 +446,11 @@ export function useNodeOperations({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [pendingDelete, setPendingDelete] = useState<NodeRowDto[] | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [bulkMode, setBulkMode] = useState<BulkOpMode | null>(null);
+  const [bulkTargets, setBulkTargets] = useState<NodeRowDto[]>([]);
+  const rootPath = useAppStore(
+    (s) => s.tabs.find((tab) => tab.id === tabId)?.rootPath ?? "",
+  );
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -525,6 +589,47 @@ export function useNodeOperations({
     [scanId, tabId],
   );
 
+  const requestBulkOp = useCallback(
+    (mode: BulkOpMode, targets: NodeRowDto[]) => {
+      const filtered = targets.filter((item) => item.nodeId !== rootId);
+      if (filtered.length === 0) {
+        const store = useAppStore.getState();
+        store.setToastError(t(store.locale, "bulk.skippedRoot"));
+        return;
+      }
+      setBulkTargets(filtered);
+      setBulkMode(mode);
+    },
+    [rootId],
+  );
+
+  const requestBulkMove = useCallback(
+    (targets: NodeRowDto[]) => requestBulkOp("move", targets),
+    [requestBulkOp],
+  );
+  const requestBulkCopy = useCallback(
+    (targets: NodeRowDto[]) => requestBulkOp("copy", targets),
+    [requestBulkOp],
+  );
+  const requestBulkZip = useCallback(
+    (targets: NodeRowDto[]) => requestBulkOp("zip", targets),
+    [requestBulkOp],
+  );
+
+  const closeBulkModal = useCallback(() => {
+    setBulkMode(null);
+    setBulkTargets([]);
+  }, []);
+
+  const handleBulkComplete = useCallback(
+    (result: BulkOpResult) => {
+      if (result.tombstonedNodeIds.length > 0) {
+        onAfterDelete?.(result.tombstonedNodeIds);
+      }
+    },
+    [onAfterDelete],
+  );
+
   return {
     contextMenu,
     openContextMenu,
@@ -535,6 +640,14 @@ export function useNodeOperations({
     requestPermanentDelete,
     cancelPermanentDelete,
     confirmPermanentDelete,
+    bulkMode,
+    bulkTargets,
+    rootPath,
+    requestBulkMove,
+    requestBulkCopy,
+    requestBulkZip,
+    closeBulkModal,
+    handleBulkComplete,
     handleOpenExplorer,
     handleOpenTerminal,
     handleCopyPath,

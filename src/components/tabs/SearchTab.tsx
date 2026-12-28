@@ -34,6 +34,7 @@ import {
   type SortColumn,
   type SortDir,
 } from "../../types/api";
+import { BulkOpsModal } from "../BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "../ContextMenu";
 import {
   ROW_HEIGHT,
@@ -463,8 +464,9 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
             type="button"
             className="fluent-btn"
             style={{ height: 22, fontSize: 11 }}
-            disabled
-            title={t(locale, "search.bulkHook")}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            title={t(locale, "search.bulkMove")}
+            onClick={() => ops.requestBulkMove(selectedRows)}
           >
             <FolderInput size={11} />
             {t(locale, "search.bulkMove")}
@@ -473,8 +475,9 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
             type="button"
             className="fluent-btn"
             style={{ height: 22, fontSize: 11 }}
-            disabled
-            title={t(locale, "search.bulkHook")}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            title={t(locale, "search.bulkCopy")}
+            onClick={() => ops.requestBulkCopy(selectedRows)}
           >
             <Copy size={11} />
             {t(locale, "search.bulkCopy")}
@@ -483,8 +486,9 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
             type="button"
             className="fluent-btn"
             style={{ height: 22, fontSize: 11 }}
-            disabled
-            title={t(locale, "search.bulkHook")}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            title={t(locale, "search.bulkZip")}
+            onClick={() => ops.requestBulkZip(selectedRows)}
           >
             <Archive size={11} />
             {t(locale, "search.bulkZip")}
@@ -974,6 +978,9 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
         onCopyPath={ops.handleCopyPath}
         onShowProperties={ops.handleShowProperties}
         onRescanFolder={ops.handleRescanFolder}
+        onMove={ops.requestBulkMove}
+        onCopy={ops.requestBulkCopy}
+        onZip={ops.requestBulkZip}
         onRecycleBin={ops.requestRecycleBin}
         onDeletePermanent={ops.requestPermanentDelete}
       />
@@ -983,6 +990,16 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
         busy={ops.isDeleting}
         onCancel={ops.cancelPermanentDelete}
         onConfirm={ops.confirmPermanentDelete}
+      />
+
+      <BulkOpsModal
+        mode={ops.bulkMode}
+        tabId={tabId}
+        scanId={scanId}
+        rootPath={ops.rootPath}
+        targets={ops.bulkTargets}
+        onClose={ops.closeBulkModal}
+        onComplete={ops.handleBulkComplete}
       />
     </div>
   );

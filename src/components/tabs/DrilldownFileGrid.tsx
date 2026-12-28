@@ -6,6 +6,7 @@ import { formatBytes, formatCount, formatDate, formatPercent } from "../../lib/f
 import { t } from "../../lib/i18n";
 import { useAppStore } from "../../store/appStore";
 import type { NodeRowDto, SortColumn, SortDir } from "../../types/api";
+import { BulkOpsModal } from "../BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "../ContextMenu";
 import {
   ROW_HEIGHT,
@@ -400,6 +401,9 @@ export function DrilldownFileGrid({
         onCopyPath={ops.handleCopyPath}
         onShowProperties={ops.handleShowProperties}
         onRescanFolder={ops.handleRescanFolder}
+        onMove={ops.requestBulkMove}
+        onCopy={ops.requestBulkCopy}
+        onZip={ops.requestBulkZip}
         onRecycleBin={ops.requestRecycleBin}
         onDeletePermanent={ops.requestPermanentDelete}
       />
@@ -409,6 +413,16 @@ export function DrilldownFileGrid({
         busy={ops.isDeleting}
         onCancel={ops.cancelPermanentDelete}
         onConfirm={ops.confirmPermanentDelete}
+      />
+
+      <BulkOpsModal
+        mode={ops.bulkMode}
+        tabId={tabId}
+        scanId={scanId}
+        rootPath={ops.rootPath}
+        targets={ops.bulkTargets}
+        onClose={ops.closeBulkModal}
+        onComplete={ops.handleBulkComplete}
       />
     </div>
   );

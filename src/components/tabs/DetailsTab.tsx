@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ArrowUpLeft, File, Folder, Loader2 } from "lucide-react";
+import {
+  Archive,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpLeft,
+  Copy,
+  File,
+  Folder,
+  FolderInput,
+  Loader2,
+} from "lucide-react";
 import { formatBytes, formatCount, formatDate, formatPercent } from "../../lib/format";
 import { t } from "../../lib/i18n";
 import { getTreeChildren } from "../../lib/ipc";
 import { useAppStore } from "../../store/appStore";
 import type { NodeRowDto, SortColumn, SortDir } from "../../types/api";
+import { BulkOpsModal } from "../BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "../ContextMenu";
 import {
   ROW_HEIGHT,
@@ -270,7 +281,38 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
         >
           {currentScopePath}
         </span>
-        <span className="ml-auto flex items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+        <span className="ml-auto flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+          <button
+            type="button"
+            className="fluent-btn"
+            style={{ height: 22, fontSize: 11 }}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            onClick={() => ops.requestBulkMove(selectedRows)}
+          >
+            <FolderInput size={11} />
+            {t(locale, "search.bulkMove")}
+          </button>
+          <button
+            type="button"
+            className="fluent-btn"
+            style={{ height: 22, fontSize: 11 }}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            onClick={() => ops.requestBulkCopy(selectedRows)}
+          >
+            <Copy size={11} />
+            {t(locale, "search.bulkCopy")}
+          </button>
+          <button
+            type="button"
+            className="fluent-btn"
+            style={{ height: 22, fontSize: 11 }}
+            disabled={selectedRows.length === 0 || ops.isDeleting}
+            onClick={() => ops.requestBulkZip(selectedRows)}
+          >
+            <Archive size={11} />
+            {t(locale, "search.bulkZip")}
+          </button>
+          <span className="fluent-status-sep" />
           {loading && <Loader2 size={12} className="animate-spin" />}
           <span className="num">
             {t(locale, "details.shownOf", {
@@ -512,6 +554,9 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
         onCopyPath={ops.handleCopyPath}
         onShowProperties={ops.handleShowProperties}
         onRescanFolder={ops.handleRescanFolder}
+        onMove={ops.requestBulkMove}
+        onCopy={ops.requestBulkCopy}
+        onZip={ops.requestBulkZip}
         onRecycleBin={ops.requestRecycleBin}
         onDeletePermanent={ops.requestPermanentDelete}
       />
@@ -521,6 +566,16 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
         busy={ops.isDeleting}
         onCancel={ops.cancelPermanentDelete}
         onConfirm={ops.confirmPermanentDelete}
+      />
+
+      <BulkOpsModal
+        mode={ops.bulkMode}
+        tabId={tabId}
+        scanId={scanId}
+        rootPath={ops.rootPath}
+        targets={ops.bulkTargets}
+        onClose={ops.closeBulkModal}
+        onComplete={ops.handleBulkComplete}
       />
     </div>
   );

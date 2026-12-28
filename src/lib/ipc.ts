@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AgeBucketDto,
+  BulkOpResult,
   ChartSliceDto,
+  ConflictPolicy,
   DateField,
   DedupHardlinkResult,
   DeleteMode,
@@ -25,6 +27,7 @@ import type {
   SmartSelectRule,
   SortColumn,
   SortDir,
+  StructureMode,
   TreemapRectDto,
 } from "../types/api";
 
@@ -42,6 +45,18 @@ export function relaunchAsAdmin(): Promise<void> {
 
 export function pickFolder(): Promise<string | null> {
   return invoke<string | null>("pick_folder");
+}
+
+export function pickSaveFile(
+  defaultName = "cuadisk-archive.zip",
+  filterName = "ZIP Archive",
+  filterExt = "zip",
+): Promise<string | null> {
+  return invoke<string | null>("pick_save_file", {
+    defaultName,
+    filterName,
+    filterExt,
+  });
 }
 
 export function getDrives(): Promise<DriveInfo[]> {
@@ -201,6 +216,36 @@ export function deleteNodes(params: {
   mode: DeleteMode;
 }): Promise<DeleteNodesResult> {
   return invoke<DeleteNodesResult>("delete_nodes", params);
+}
+
+export function moveNodes(params: {
+  scanId: string;
+  nodeIds: number[];
+  destDir: string;
+  structure: StructureMode;
+  conflict: ConflictPolicy;
+}): Promise<BulkOpResult> {
+  return invoke<BulkOpResult>("move_nodes", params);
+}
+
+export function copyNodes(params: {
+  scanId: string;
+  nodeIds: number[];
+  destDir: string;
+  structure: StructureMode;
+  conflict: ConflictPolicy;
+}): Promise<BulkOpResult> {
+  return invoke<BulkOpResult>("copy_nodes", params);
+}
+
+export function zipNodes(params: {
+  scanId: string;
+  nodeIds: number[];
+  destZip: string;
+  structure: StructureMode;
+  deleteOriginalsAfterVerify: boolean;
+}): Promise<BulkOpResult> {
+  return invoke<BulkOpResult>("zip_nodes", params);
 }
 
 export function openExplorer(path: string): Promise<void> {

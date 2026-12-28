@@ -1,8 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::scanner::{normalize_display_target, strip_extended_prefix, ScanCancelToken};
+use crate::scanner::{
+    normalize_display_target, strip_extended_prefix, to_extended_path, ScanCancelToken,
+};
 use crate::{CoreError, CoreResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,6 +17,21 @@ use crate::{CoreError, CoreResult};
 pub enum DeleteMode {
     RecycleBin,
     Permanent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictPolicy {
+    Skip,
+    AutoRename,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StructureMode {
+    Flatten,
+    PreserveRelative(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +109,1177 @@ pub fn show_properties_dialog(path: &str) -> CoreResult<()> {
             "show_properties_dialog is only supported on Windows".into(),
         ))
     }
+}
+
+const STREAM_BUF_LEN: usize = 64 * 1024;
+const BULK_PROGRESS_THROTTLE: Duration = Duration::from_millis(50);
+
+fn normalize_cmp_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = strip_extended_prefix(trimmed).replace('/', "\\");
+    let resolved = std::path::absolute(Path::new(&stripped))
+        .map(|p| strip_extended_prefix(&p.to_string_lossy()).replace('/', "\\"))
+        .unwrap_or(stripped);
+    let is_drive_root = resolved.len() == 3
+        && resolved.as_bytes()[0].is_ascii_alphabetic()
+        && resolved.as_bytes()[1] == b':'
+        && resolved.as_bytes()[2] == b'\\';
+    let out = if is_drive_root {
+        resolved
+    } else {
+        resolved.trim_end_matches('\\').to_owned()
+    };
+    out.to_lowercase()
+}
+
+fn is_same_or_descendant_key(src_key: &str, dest_key: &str) -> bool {
+    if src_key == dest_key {
+        return true;
+    }
+    let prefix = if src_key.ends_with('\\') {
+        src_key.to_owned()
+    } else {
+        format!("{src_key}\\")
+    };
+    dest_key.starts_with(&prefix)
+}
+
+fn is_same_or_descendant_dir(src: &Path, dest_dir: &Path) -> bool {
+    let src_key = normalize_cmp_key(&src.to_string_lossy());
+    let dest_key = normalize_cmp_key(&dest_dir.to_string_lossy());
+    if is_same_or_descendant_key(&src_key, &dest_key) {
+        return true;
+    }
+    if let (Ok(c_src), Ok(c_dest)) = (std::fs::canonicalize(src), std::fs::canonicalize(dest_dir)) {
+        let c_src_key = normalize_cmp_key(&c_src.to_string_lossy());
+        let c_dest_key = normalize_cmp_key(&c_dest.to_string_lossy());
+        if is_same_or_descendant_key(&c_src_key, &c_dest_key) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_exact_same_path(a: &Path, b: &Path) -> bool {
+    let a_key = normalize_cmp_key(&a.to_string_lossy());
+    let b_key = normalize_cmp_key(&b.to_string_lossy());
+    if a_key == b_key {
+        return true;
+    }
+    let ext_a = to_extended_path(a);
+    let ext_b = to_extended_path(b);
+    if std::fs::symlink_metadata(&ext_a).is_ok() && std::fs::symlink_metadata(&ext_b).is_ok() {
+        if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(&ext_a), std::fs::canonicalize(&ext_b)) {
+            return normalize_cmp_key(&ca.to_string_lossy())
+                == normalize_cmp_key(&cb.to_string_lossy());
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn is_reparse_point_meta(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT_RAW: u32 = 0x0400;
+    let attrs = meta.file_attributes();
+    meta.file_type().is_symlink()
+        || ((attrs & FILE_ATTRIBUTE_REPARSE_POINT_RAW) != 0 && meta.is_dir())
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point_meta(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    const ERROR_NOT_SAME_DEVICE_RAW: i32 = 17;
+    err.kind() == std::io::ErrorKind::CrossesDevices
+        || err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE_RAW)
+}
+
+fn clear_readonly_if_present(ext_path: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(ext_path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(ext_path, perms);
+        }
+    }
+}
+
+fn normalized_raw_components(path: &Path) -> Vec<String> {
+    let stripped = strip_extended_prefix(&path.to_string_lossy()).replace('/', "\\");
+    let abs = std::path::absolute(Path::new(&stripped)).unwrap_or_else(|_| PathBuf::from(&stripped));
+    let abs_stripped = strip_extended_prefix(&abs.to_string_lossy()).replace('/', "\\");
+    Path::new(&abs_stripped)
+        .components()
+        .filter_map(|c| match c {
+            Component::CurDir => None,
+            _ => Some(c.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect()
+}
+
+fn normalized_components_lower(path: &Path) -> Vec<String> {
+    normalized_raw_components(path)
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect()
+}
+
+fn relative_subpath_for(
+    src: &Path,
+    structure: &StructureMode,
+    fallback_anchor: Option<&Path>,
+) -> CoreResult<PathBuf> {
+    let file_name = src
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| CoreError::InvalidInput("cannot determine item name".into()))?;
+
+    let base_opt = match structure {
+        StructureMode::Flatten => None,
+        StructureMode::PreserveRelative(base) if !base.trim().is_empty() => Some(Path::new(base.trim())),
+        StructureMode::PreserveRelative(_) => fallback_anchor,
+    };
+
+    if let Some(base) = base_opt {
+        let base_lower = normalized_components_lower(base);
+        let src_lower = normalized_components_lower(src);
+        let src_raw = normalized_raw_components(src);
+        if !base_lower.is_empty()
+            && src_lower.len() > base_lower.len()
+            && src_lower[..base_lower.len()] == base_lower[..]
+        {
+            let mut rel = PathBuf::new();
+            for seg in &src_raw[base_lower.len()..] {
+                rel.push(seg);
+            }
+            if !rel.as_os_str().is_empty() {
+                return Ok(rel);
+            }
+        }
+        if let Some(anchor) = fallback_anchor {
+            let anchor_lower = normalized_components_lower(anchor);
+            if !anchor_lower.is_empty()
+                && src_lower.len() > anchor_lower.len()
+                && src_lower[..anchor_lower.len()] == anchor_lower[..]
+            {
+                let mut rel = PathBuf::new();
+                for seg in &src_raw[anchor_lower.len()..] {
+                    rel.push(seg);
+                }
+                if !rel.as_os_str().is_empty() {
+                    return Ok(rel);
+                }
+            }
+        }
+    }
+
+    Ok(PathBuf::from(file_name))
+}
+
+fn append_collision_suffix(name: &str, idx: usize, is_dir: bool) -> String {
+    if is_dir {
+        return format!("{name} ({idx})");
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.is_empty() {
+        format!("{name} ({idx})")
+    } else {
+        format!("{stem} ({idx}).{ext}")
+    }
+}
+
+fn resolve_transfer_destination(
+    src: &Path,
+    dest: &Path,
+    is_dir: bool,
+    policy: ConflictPolicy,
+) -> CoreResult<Option<PathBuf>> {
+    if is_exact_same_path(src, dest) {
+        return match policy {
+            ConflictPolicy::Skip => Ok(None),
+            ConflictPolicy::Overwrite => Err(CoreError::InvalidInput(
+                "source and destination resolve to the exact same path".into(),
+            )),
+            ConflictPolicy::AutoRename => find_unused_dest_path(dest, is_dir).map(Some),
+        };
+    }
+
+    let ext_dest = to_extended_path(dest);
+    if std::fs::symlink_metadata(&ext_dest).is_err() {
+        return Ok(Some(dest.to_path_buf()));
+    }
+
+    match policy {
+        ConflictPolicy::Skip => Ok(None),
+        ConflictPolicy::Overwrite => Ok(Some(dest.to_path_buf())),
+        ConflictPolicy::AutoRename => find_unused_dest_path(dest, is_dir).map(Some),
+    }
+}
+
+fn find_unused_dest_path(dest: &Path, is_dir: bool) -> CoreResult<PathBuf> {
+    let parent = dest.parent().unwrap_or_else(|| Path::new(""));
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| CoreError::InvalidInput("invalid destination file name".into()))?;
+    for idx in 1usize.. {
+        let candidate_name = append_collision_suffix(name, idx, is_dir);
+        let candidate = parent.join(candidate_name);
+        if std::fs::symlink_metadata(to_extended_path(&candidate)).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(CoreError::Other("exhausted auto-rename attempts".into()))
+}
+
+fn copy_file_verified(
+    ext_src: &Path,
+    ext_dest: &Path,
+    src_size: u64,
+    cancel: &ScanCancelToken,
+) -> CoreResult<u64> {
+    clear_readonly_if_present(ext_dest);
+    let mut reader = std::fs::File::open(ext_src)?;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(ext_dest)?;
+
+    let mut buf = vec![0u8; STREAM_BUF_LEN];
+    let mut written: u64 = 0;
+    loop {
+        if cancel.is_cancelled() {
+            drop(writer);
+            let _ = std::fs::remove_file(ext_dest);
+            return Err(CoreError::Cancelled);
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        written = written.saturating_add(n as u64);
+    }
+    writer.flush()?;
+    drop(writer);
+
+    let dest_len = std::fs::symlink_metadata(ext_dest)?.len();
+    if written != src_size || dest_len != src_size {
+        let _ = std::fs::remove_file(ext_dest);
+        return Err(CoreError::Other(format!(
+            "copied size mismatch: expected {src_size} bytes, got {dest_len}"
+        )));
+    }
+    Ok(written)
+}
+
+fn transfer_single_file(
+    src: &Path,
+    dest: &Path,
+    is_move: bool,
+    policy: ConflictPolicy,
+    cancel: &ScanCancelToken,
+) -> CoreResult<(bool, u64)> {
+    let ext_src = to_extended_path(src);
+    let src_meta = std::fs::symlink_metadata(&ext_src)?;
+    let src_size = src_meta.len();
+
+    let Some(target) = resolve_transfer_destination(src, dest, false, policy)? else {
+        return Ok((false, 0));
+    };
+    if is_exact_same_path(src, &target) {
+        return Err(CoreError::InvalidInput(
+            "source and destination resolve to the exact same path".into(),
+        ));
+    }
+
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(to_extended_path(parent))?;
+        }
+    }
+
+    let ext_target = to_extended_path(&target);
+    if let Ok(existing_meta) = std::fs::symlink_metadata(&ext_target) {
+        if existing_meta.is_dir() {
+            return Err(CoreError::InvalidInput(
+                "cannot overwrite existing directory with a file".into(),
+            ));
+        }
+        clear_readonly_if_present(&ext_target);
+    }
+
+    if is_move {
+        match std::fs::rename(&ext_src, &ext_target) {
+            Ok(()) => return Ok((true, src_size)),
+            Err(err) if is_cross_device_error(&err) => {}
+            Err(err) => {
+                // On Windows, rename can fail if destination exists with certain flags; fall back
+                // only for cross-device or when Overwrite needs explicit replace.
+                if policy != ConflictPolicy::Overwrite {
+                    return Err(CoreError::Io(err));
+                }
+            }
+        }
+        let copied = copy_file_verified(&ext_src, &ext_target, src_size, cancel)?;
+        clear_readonly_if_present(&ext_src);
+        std::fs::remove_file(&ext_src)?;
+        return Ok((true, copied));
+    }
+
+    let copied = copy_file_verified(&ext_src, &ext_target, src_size, cancel)?;
+    Ok((true, copied))
+}
+
+fn transfer_directory_iterative(
+    src_dir: &Path,
+    dest_dir: &Path,
+    is_move: bool,
+    policy: ConflictPolicy,
+    cancel: &ScanCancelToken,
+    report: &mut BatchOpReport,
+    on_progress: &impl Fn(usize, u64, &str),
+    last_progress: &mut Instant,
+) -> (bool, bool) {
+    let ext_src_root = to_extended_path(src_dir);
+    let Some(target_root) = (match resolve_transfer_destination(src_dir, dest_dir, true, policy) {
+        Ok(t) => t,
+        Err(err) => {
+            report
+                .errors
+                .push((src_dir.to_string_lossy().into_owned(), err.to_string()));
+            return (false, false);
+        }
+    }) else {
+        return (false, false);
+    };
+
+    if is_same_or_descendant_dir(src_dir, &target_root) {
+        report.errors.push((
+            src_dir.to_string_lossy().into_owned(),
+            "cannot move or copy directory into itself or a descendant".into(),
+        ));
+        return (false, false);
+    }
+
+    if let Some(parent) = target_root.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(err) = std::fs::create_dir_all(to_extended_path(parent)) {
+                report
+                    .errors
+                    .push((src_dir.to_string_lossy().into_owned(), err.to_string()));
+                return (false, false);
+            }
+        }
+    }
+
+    let ext_target_root = to_extended_path(&target_root);
+    let target_exists = match std::fs::symlink_metadata(&ext_target_root) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                if policy == ConflictPolicy::Overwrite {
+                    clear_readonly_if_present(&ext_target_root);
+                    if let Err(err) = std::fs::remove_file(&ext_target_root) {
+                        report
+                            .errors
+                            .push((target_root.to_string_lossy().into_owned(), err.to_string()));
+                        return (false, false);
+                    }
+                    false
+                } else {
+                    report.errors.push((
+                        target_root.to_string_lossy().into_owned(),
+                        "destination exists as a file".into(),
+                    ));
+                    return (false, false);
+                }
+            } else {
+                true
+            }
+        }
+        Err(_) => false,
+    };
+
+    if is_move && !target_exists {
+        match std::fs::rename(&ext_src_root, &ext_target_root) {
+            Ok(()) => return (true, false),
+            Err(err) if is_cross_device_error(&err) => {}
+            Err(err) => {
+                report
+                    .errors
+                    .push((src_dir.to_string_lossy().into_owned(), err.to_string()));
+                return (false, false);
+            }
+        }
+    }
+
+    let mut stack: Vec<(PathBuf, PathBuf)> = vec![(src_dir.to_path_buf(), target_root)];
+    let mut had_error = false;
+    let mut had_reparse = false;
+    let mut cancelled = false;
+
+    while let Some((cur_src, cur_dest)) = stack.pop() {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let ext_cur_src = to_extended_path(&cur_src);
+        let ext_cur_dest = to_extended_path(&cur_dest);
+        if let Err(err) = std::fs::create_dir_all(&ext_cur_dest) {
+            report
+                .errors
+                .push((cur_dest.to_string_lossy().into_owned(), err.to_string()));
+            had_error = true;
+            continue;
+        }
+
+        let entries = match std::fs::read_dir(&ext_cur_src) {
+            Ok(rd) => rd,
+            Err(err) => {
+                report
+                    .errors
+                    .push((cur_src.to_string_lossy().into_owned(), err.to_string()));
+                had_error = true;
+                continue;
+            }
+        };
+
+        for entry_res in entries {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    report
+                        .errors
+                        .push((cur_src.to_string_lossy().into_owned(), err.to_string()));
+                    had_error = true;
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let child_src = cur_src.join(&name);
+            let child_dest = cur_dest.join(&name);
+            let ext_child_src = to_extended_path(&child_src);
+
+            let meta = match std::fs::symlink_metadata(&ext_child_src) {
+                Ok(m) => m,
+                Err(err) => {
+                    report
+                        .errors
+                        .push((child_src.to_string_lossy().into_owned(), err.to_string()));
+                    had_error = true;
+                    continue;
+                }
+            };
+
+            if is_reparse_point_meta(&meta) {
+                had_reparse = true;
+                continue;
+            }
+
+            if meta.is_dir() {
+                stack.push((child_src, child_dest));
+            } else {
+                let final_dest = match resolve_transfer_destination(
+                    &child_src,
+                    &child_dest,
+                    false,
+                    policy,
+                ) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => continue,
+                    Err(err) => {
+                        report
+                            .errors
+                            .push((child_src.to_string_lossy().into_owned(), err.to_string()));
+                        had_error = true;
+                        continue;
+                    }
+                };
+                let ext_final_dest = to_extended_path(&final_dest);
+                match copy_file_verified(&ext_child_src, &ext_final_dest, meta.len(), cancel) {
+                    Ok(bytes) => {
+                        report.bytes_processed = report.bytes_processed.saturating_add(bytes);
+                        if last_progress.elapsed() >= BULK_PROGRESS_THROTTLE {
+                            on_progress(
+                                report.succeeded,
+                                report.bytes_processed,
+                                &child_src.to_string_lossy(),
+                            );
+                            *last_progress = Instant::now();
+                        }
+                    }
+                    Err(CoreError::Cancelled) => {
+                        cancelled = true;
+                        break;
+                    }
+                    Err(err) => {
+                        report
+                            .errors
+                            .push((child_src.to_string_lossy().into_owned(), err.to_string()));
+                        had_error = true;
+                    }
+                }
+            }
+        }
+        if cancelled {
+            break;
+        }
+    }
+
+    if cancelled || had_error {
+        return (false, cancelled);
+    }
+
+    if is_move && !had_reparse {
+        let src_str = src_dir.to_string_lossy().into_owned();
+        let del_report = delete_paths(
+            std::slice::from_ref(&src_str),
+            DeleteMode::Permanent,
+            cancel,
+            |_, _, _| {},
+        );
+        if !del_report.errors.is_empty() {
+            report.errors.extend(del_report.errors);
+            return (false, false);
+        }
+    } else if is_move && had_reparse {
+        report.errors.push((
+            src_dir.to_string_lossy().into_owned(),
+            "directory contained a junction/symlink that was skipped; source kept intact".into(),
+        ));
+        return (false, false);
+    }
+
+    (true, false)
+}
+
+pub fn bulk_transfer(
+    paths: &[String],
+    dest_dir: &str,
+    is_move: bool,
+    structure: &StructureMode,
+    conflict: ConflictPolicy,
+    cancel: &ScanCancelToken,
+    on_progress: impl Fn(usize, u64, &str),
+) -> BatchOpReport {
+    let mut report = BatchOpReport::default();
+    let dest_trimmed = dest_dir.trim();
+    if dest_trimmed.is_empty() || dest_trimmed.contains('\0') {
+        for raw in paths {
+            report
+                .errors
+                .push((raw.clone(), "destination directory must not be empty".into()));
+        }
+        return report;
+    }
+
+    let dest_path = Path::new(dest_trimmed);
+    let ext_dest_root = to_extended_path(dest_path);
+    match std::fs::symlink_metadata(&ext_dest_root) {
+        Ok(meta) if !meta.is_dir() => {
+            for raw in paths {
+                report.errors.push((
+                    raw.clone(),
+                    "destination exists and is not a directory".into(),
+                ));
+            }
+            return report;
+        }
+        Ok(_) => {}
+        Err(_) => {
+            if let Err(err) = std::fs::create_dir_all(&ext_dest_root) {
+                for raw in paths {
+                    report.errors.push((
+                        raw.clone(),
+                        format!("failed to create destination directory: {err}"),
+                    ));
+                }
+                return report;
+            }
+        }
+    }
+
+    let mut last_progress = Instant::now() - BULK_PROGRESS_THROTTLE;
+    for raw in paths {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            report
+                .errors
+                .push((raw.clone(), "source path must not be empty".into()));
+            continue;
+        }
+        if is_drive_or_unc_root(trimmed) {
+            report.errors.push((
+                raw.clone(),
+                "refusing to transfer drive or share root".into(),
+            ));
+            continue;
+        }
+
+        let src_path = Path::new(trimmed);
+        let ext_src = to_extended_path(src_path);
+        let meta = match std::fs::symlink_metadata(&ext_src) {
+            Ok(m) => m,
+            Err(err) => {
+                report.errors.push((raw.clone(), err.to_string()));
+                continue;
+            }
+        };
+
+        if is_reparse_point_meta(&meta) {
+            report.errors.push((
+                raw.clone(),
+                "refusing to follow junction or symlink target".into(),
+            ));
+            continue;
+        }
+
+        let rel = match relative_subpath_for(src_path, structure, None) {
+            Ok(r) => r,
+            Err(err) => {
+                report.errors.push((raw.clone(), err.to_string()));
+                continue;
+            }
+        };
+        let target_path = dest_path.join(rel);
+
+        if meta.is_dir() {
+            if is_same_or_descendant_dir(src_path, dest_path) {
+                report.errors.push((
+                    raw.clone(),
+                    "cannot move or copy directory into itself or a descendant".into(),
+                ));
+                continue;
+            }
+            let (ok, cancelled) = transfer_directory_iterative(
+                src_path,
+                &target_path,
+                is_move,
+                conflict,
+                cancel,
+                &mut report,
+                &on_progress,
+                &mut last_progress,
+            );
+            if ok {
+                report.succeeded += 1;
+                on_progress(report.succeeded, report.bytes_processed, raw);
+                last_progress = Instant::now();
+            }
+            if cancelled {
+                break;
+            }
+        } else {
+            match transfer_single_file(src_path, &target_path, is_move, conflict, cancel) {
+                Ok((transferred, bytes)) => {
+                    if transferred {
+                        report.succeeded += 1;
+                        report.bytes_processed = report.bytes_processed.saturating_add(bytes);
+                        on_progress(report.succeeded, report.bytes_processed, raw);
+                        last_progress = Instant::now();
+                    }
+                }
+                Err(CoreError::Cancelled) => break,
+                Err(err) => report.errors.push((raw.clone(), err.to_string())),
+            }
+        }
+    }
+
+    report
+}
+
+struct TempZipCleanup {
+    path: PathBuf,
+    active: bool,
+}
+
+impl Drop for TempZipCleanup {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn path_to_zip_slashes(rel: &Path) -> String {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            if !s.is_empty() {
+                parts.push(s.into_owned());
+            }
+        }
+    }
+    parts.join("/")
+}
+
+fn allocate_unique_zip_name(
+    raw_name: &str,
+    is_dir: bool,
+    used_lower: &mut HashSet<String>,
+) -> String {
+    let trimmed = raw_name.trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let candidate = if is_dir {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    };
+    if used_lower.insert(candidate.to_lowercase()) {
+        return candidate;
+    }
+
+    let (dir_prefix, base_name) = match trimmed.rsplit_once('/') {
+        Some((p, b)) => (Some(p), b),
+        None => (None, trimmed),
+    };
+    for idx in 1usize.. {
+        let next_base = append_collision_suffix(base_name, idx, is_dir);
+        let next_full = match (dir_prefix, is_dir) {
+            (Some(p), true) => format!("{p}/{next_base}/"),
+            (Some(p), false) => format!("{p}/{next_base}"),
+            (None, true) => format!("{next_base}/"),
+            (None, false) => next_base,
+        };
+        if used_lower.insert(next_full.to_lowercase()) {
+            return next_full;
+        }
+    }
+    candidate
+}
+
+fn stream_file_into_zip(
+    zip_writer: &mut ZipWriter<BufWriter<std::fs::File>>,
+    ext_src: &Path,
+    entry_name: &str,
+    file_size: u64,
+    cancel: &ScanCancelToken,
+) -> CoreResult<u64> {
+    let mut src_file = std::fs::File::open(ext_src)?;
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(file_size >= u32::MAX as u64);
+    zip_writer
+        .start_file(entry_name, options)
+        .map_err(|e| CoreError::Other(format!("zip start_file failed: {e}")))?;
+
+    let mut buf = vec![0u8; STREAM_BUF_LEN];
+    let mut written: u64 = 0;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let n = src_file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        zip_writer.write_all(&buf[..n])?;
+        written = written.saturating_add(n as u64);
+    }
+    Ok(written)
+}
+
+fn verify_zip_archive(ext_zip: &Path, expected: &[(String, u64)]) -> CoreResult<()> {
+    let file = std::fs::File::open(ext_zip)?;
+    let mut archive = ZipArchive::new(BufReader::new(file))
+        .map_err(|e| CoreError::Other(format!("zip verification open failed: {e}")))?;
+
+    if archive.len() != expected.len() {
+        return Err(CoreError::Other(format!(
+            "zip verification entry count mismatch: expected {}, found {}",
+            expected.len(),
+            archive.len()
+        )));
+    }
+
+    for (idx, (expected_name, expected_size)) in expected.iter().enumerate() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|e| CoreError::Other(format!("zip verification read error at {idx}: {e}")))?;
+        let actual_name = entry
+            .name()
+            .map_err(|e| CoreError::Other(format!("zip entry name decode error at {idx}: {e}")))?;
+        if actual_name.as_ref() != expected_name.as_str() {
+            return Err(CoreError::Other(format!(
+                "zip verification name mismatch at {idx}: expected '{expected_name}', found '{actual_name}'"
+            )));
+        }
+        if entry.size() != *expected_size {
+            return Err(CoreError::Other(format!(
+                "zip verification size mismatch for '{expected_name}': expected {expected_size}, found {}",
+                entry.size()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn bulk_zip(
+    paths: &[String],
+    dest_zip: &str,
+    structure: &StructureMode,
+    delete_originals_after_verify: bool,
+    cancel: &ScanCancelToken,
+    on_progress: impl Fn(usize, u64, &str),
+) -> BatchOpReport {
+    let mut report = BatchOpReport::default();
+    let dest_trimmed = dest_zip.trim();
+    if dest_trimmed.is_empty() || dest_trimmed.contains('\0') {
+        for raw in paths {
+            report
+                .errors
+                .push((raw.clone(), "destination zip path must not be empty".into()));
+        }
+        return report;
+    }
+
+    let dest_path = Path::new(dest_trimmed);
+    let ext_dest = to_extended_path(dest_path);
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(err) = std::fs::create_dir_all(to_extended_path(parent)) {
+                for raw in paths {
+                    report.errors.push((
+                        raw.clone(),
+                        format!("failed to create zip output directory: {err}"),
+                    ));
+                }
+                return report;
+            }
+        }
+    }
+
+    let tmp_name = format!(
+        "{}.{}.tmp",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("archive.zip"),
+        std::process::id()
+    );
+    let tmp_path = dest_path
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .join(tmp_name);
+    let ext_tmp = to_extended_path(&tmp_path);
+
+    let tmp_file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&ext_tmp)
+    {
+        Ok(f) => f,
+        Err(err) => {
+            for raw in paths {
+                report
+                    .errors
+                    .push((raw.clone(), format!("failed to create zip file: {err}")));
+            }
+            return report;
+        }
+    };
+
+    let mut tmp_guard = TempZipCleanup {
+        path: ext_tmp.clone(),
+        active: true,
+    };
+
+    let mut zip_writer = ZipWriter::new(BufWriter::new(tmp_file));
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut expected_entries: Vec<(String, u64)> = Vec::new();
+    let mut verified_originals: Vec<String> = Vec::new();
+    let mut last_progress = Instant::now() - BULK_PROGRESS_THROTTLE;
+    let mut cancelled = false;
+
+    for raw in paths {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            report
+                .errors
+                .push((raw.clone(), "source path must not be empty".into()));
+            continue;
+        }
+        if is_drive_or_unc_root(trimmed) {
+            report.errors.push((
+                raw.clone(),
+                "refusing to archive drive or share root".into(),
+            ));
+            continue;
+        }
+
+        let src_path = Path::new(trimmed);
+        let ext_src = to_extended_path(src_path);
+        let meta = match std::fs::symlink_metadata(&ext_src) {
+            Ok(m) => m,
+            Err(err) => {
+                report.errors.push((raw.clone(), err.to_string()));
+                continue;
+            }
+        };
+
+        if is_reparse_point_meta(&meta) {
+            report.errors.push((
+                raw.clone(),
+                "refusing to follow junction or symlink target".into(),
+            ));
+            continue;
+        }
+
+        if meta.is_dir() {
+            let fallback_anchor = src_path.parent();
+            let mut stack: Vec<PathBuf> = vec![src_path.to_path_buf()];
+            let mut item_failed = false;
+            let mut item_skipped_reparse = false;
+
+            while let Some(cur_dir) = stack.pop() {
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                let ext_cur = to_extended_path(&cur_dir);
+                let rd = match std::fs::read_dir(&ext_cur) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        report
+                            .errors
+                            .push((cur_dir.to_string_lossy().into_owned(), err.to_string()));
+                        item_failed = true;
+                        continue;
+                    }
+                };
+
+                let mut entry_count = 0usize;
+                for entry_res in rd {
+                    if cancel.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
+                    let entry = match entry_res {
+                        Ok(e) => e,
+                        Err(err) => {
+                            report
+                                .errors
+                                .push((cur_dir.to_string_lossy().into_owned(), err.to_string()));
+                            item_failed = true;
+                            continue;
+                        }
+                    };
+                    entry_count += 1;
+                    let child = cur_dir.join(entry.file_name());
+                    if is_exact_same_path(&child, dest_path) || is_exact_same_path(&child, &tmp_path)
+                    {
+                        continue;
+                    }
+
+                    let ext_child = to_extended_path(&child);
+                    let child_meta = match std::fs::symlink_metadata(&ext_child) {
+                        Ok(m) => m,
+                        Err(err) => {
+                            report
+                                .errors
+                                .push((child.to_string_lossy().into_owned(), err.to_string()));
+                            item_failed = true;
+                            continue;
+                        }
+                    };
+
+                    if is_reparse_point_meta(&child_meta) {
+                        item_skipped_reparse = true;
+                        continue;
+                    }
+
+                    if child_meta.is_dir() {
+                        stack.push(child);
+                    } else {
+                        let rel = match relative_subpath_for(&child, structure, fallback_anchor) {
+                            Ok(r) => r,
+                            Err(err) => {
+                                report
+                                    .errors
+                                    .push((child.to_string_lossy().into_owned(), err.to_string()));
+                                item_failed = true;
+                                continue;
+                            }
+                        };
+                        let raw_entry = path_to_zip_slashes(&rel);
+                        let unique_name = allocate_unique_zip_name(&raw_entry, false, &mut used_names);
+                        let file_size = child_meta.len();
+                        match stream_file_into_zip(
+                            &mut zip_writer,
+                            &ext_child,
+                            &unique_name,
+                            file_size,
+                            cancel,
+                        ) {
+                            Ok(bytes) => {
+                                expected_entries.push((unique_name, file_size));
+                                report.bytes_processed =
+                                    report.bytes_processed.saturating_add(bytes);
+                                if last_progress.elapsed() >= BULK_PROGRESS_THROTTLE {
+                                    on_progress(
+                                        report.succeeded,
+                                        report.bytes_processed,
+                                        &child.to_string_lossy(),
+                                    );
+                                    last_progress = Instant::now();
+                                }
+                            }
+                            Err(CoreError::Cancelled) => {
+                                cancelled = true;
+                                break;
+                            }
+                            Err(err) => {
+                                report
+                                    .errors
+                                    .push((child.to_string_lossy().into_owned(), err.to_string()));
+                                item_failed = true;
+                            }
+                        }
+                    }
+                }
+
+                if cancelled {
+                    break;
+                }
+
+                if entry_count == 0 && matches!(structure, StructureMode::PreserveRelative(_)) {
+                    if let Ok(rel) = relative_subpath_for(&cur_dir, structure, fallback_anchor) {
+                        let raw_dir = path_to_zip_slashes(&rel);
+                        if !raw_dir.is_empty() {
+                            let dir_entry = format!("{raw_dir}/");
+                            if used_names.insert(dir_entry.to_lowercase()) {
+                                let opts = SimpleFileOptions::default();
+                                if let Err(err) = zip_writer.add_directory(&dir_entry, opts) {
+                                    report.errors.push((
+                                        cur_dir.to_string_lossy().into_owned(),
+                                        err.to_string(),
+                                    ));
+                                    item_failed = true;
+                                } else {
+                                    expected_entries.push((dir_entry, 0));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if cancelled {
+                break;
+            }
+            if !item_failed {
+                report.succeeded += 1;
+                if !item_skipped_reparse {
+                    verified_originals.push(raw.clone());
+                }
+                on_progress(report.succeeded, report.bytes_processed, raw);
+                last_progress = Instant::now();
+            }
+        } else {
+            if is_exact_same_path(src_path, dest_path) || is_exact_same_path(src_path, &tmp_path) {
+                continue;
+            }
+            let rel = match relative_subpath_for(src_path, structure, None) {
+                Ok(r) => r,
+                Err(err) => {
+                    report.errors.push((raw.clone(), err.to_string()));
+                    continue;
+                }
+            };
+            let raw_entry = path_to_zip_slashes(&rel);
+            let unique_name = allocate_unique_zip_name(&raw_entry, false, &mut used_names);
+            let file_size = meta.len();
+            match stream_file_into_zip(&mut zip_writer, &ext_src, &unique_name, file_size, cancel) {
+                Ok(bytes) => {
+                    expected_entries.push((unique_name, file_size));
+                    report.succeeded += 1;
+                    report.bytes_processed = report.bytes_processed.saturating_add(bytes);
+                    verified_originals.push(raw.clone());
+                    on_progress(report.succeeded, report.bytes_processed, raw);
+                    last_progress = Instant::now();
+                }
+                Err(CoreError::Cancelled) => {
+                    cancelled = true;
+                    break;
+                }
+                Err(err) => report.errors.push((raw.clone(), err.to_string())),
+            }
+        }
+    }
+
+    if cancelled {
+        drop(zip_writer);
+        return report;
+    }
+
+    match zip_writer.finish() {
+        Ok(mut buf_writer) => {
+            if let Err(err) = buf_writer.flush() {
+                report
+                    .errors
+                    .push((dest_trimmed.to_owned(), format!("zip flush failed: {err}")));
+                return report;
+            }
+        }
+        Err(err) => {
+            report
+                .errors
+                .push((dest_trimmed.to_owned(), format!("zip finish failed: {err}")));
+            return report;
+        }
+    }
+
+    clear_readonly_if_present(&ext_dest);
+    if let Err(err) = std::fs::rename(&ext_tmp, &ext_dest) {
+        report
+            .errors
+            .push((dest_trimmed.to_owned(), format!("failed to finalize zip: {err}")));
+        return report;
+    }
+    tmp_guard.active = false;
+
+    if delete_originals_after_verify && !verified_originals.is_empty() {
+        match verify_zip_archive(&ext_dest, &expected_entries) {
+            Ok(()) => {
+                let del_report = delete_paths(
+                    &verified_originals,
+                    DeleteMode::Permanent,
+                    cancel,
+                    |_, _, _| {},
+                );
+                report.freed_bytes = report.freed_bytes.saturating_add(del_report.freed_bytes);
+                report.errors.extend(del_report.errors);
+            }
+            Err(err) => {
+                report
+                    .errors
+                    .push((dest_trimmed.to_owned(), err.to_string()));
+            }
+        }
+    }
+
+    report
 }
 
 fn is_root_shape(path_str: &str) -> bool {
@@ -1313,5 +2506,350 @@ mod tests {
     #[test]
     fn find_on_path_returns_none_for_missing_binary() {
         assert!(win::find_on_path("__cuadisk_no_such_exe_12345__.exe").is_none());
+    }
+
+    #[test]
+    fn bulk_move_preserves_structure_and_zip_archives_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_root = tmp.path().join("src_root");
+        let sub_a = src_root.join("sub").join("a.txt");
+        let other_a = src_root.join("other").join("a.txt");
+        std::fs::create_dir_all(sub_a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(other_a.parent().unwrap()).unwrap();
+        std::fs::write(&sub_a, b"from sub").unwrap();
+        std::fs::write(&other_a, b"from other").unwrap();
+
+        let dest_dir = tmp.path().join("dest_dir");
+        std::fs::create_dir_all(&dest_dir).unwrap();
+
+        let src_paths = vec![
+            sub_a.to_string_lossy().into_owned(),
+            other_a.to_string_lossy().into_owned(),
+        ];
+        let move_report = bulk_transfer(
+            &src_paths,
+            &dest_dir.to_string_lossy(),
+            true,
+            &StructureMode::PreserveRelative(src_root.to_string_lossy().into_owned()),
+            ConflictPolicy::AutoRename,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(move_report.errors.is_empty(), "{:?}", move_report.errors);
+        assert_eq!(move_report.succeeded, 2);
+        assert!(!sub_a.exists());
+        assert!(!other_a.exists());
+        assert_eq!(
+            std::fs::read(dest_dir.join("sub").join("a.txt")).unwrap(),
+            b"from sub"
+        );
+        assert_eq!(
+            std::fs::read(dest_dir.join("other").join("a.txt")).unwrap(),
+            b"from other"
+        );
+
+        let moved_paths = vec![
+            dest_dir.join("sub").join("a.txt").to_string_lossy().into_owned(),
+            dest_dir.join("other").join("a.txt").to_string_lossy().into_owned(),
+        ];
+        let zip_path = tmp.path().join("bundle.zip");
+        let zip_report = bulk_zip(
+            &moved_paths,
+            &zip_path.to_string_lossy(),
+            &StructureMode::PreserveRelative(dest_dir.to_string_lossy().into_owned()),
+            false,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(zip_report.errors.is_empty(), "{:?}", zip_report.errors);
+        assert_eq!(zip_report.succeeded, 2);
+        assert!(zip_path.exists());
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert_eq!(archive.len(), 2);
+
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let entry_name = entry.name().unwrap().into_owned();
+            let mut content = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+            names.push((entry_name, content));
+        }
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(names[0].0, "other/a.txt");
+        assert_eq!(names[0].1, b"from other");
+        assert_eq!(names[1].0, "sub/a.txt");
+        assert_eq!(names[1].1, b"from sub");
+    }
+
+    #[test]
+    fn bulk_transfer_auto_rename_handles_file_and_dir_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let file1 = src.join("report.txt");
+        std::fs::write(&file1, b"new report").unwrap();
+        std::fs::write(dest.join("report.txt"), b"existing 0").unwrap();
+        std::fs::write(dest.join("report (1).txt"), b"existing 1").unwrap();
+
+        let dir1 = src.join("v1.0");
+        std::fs::create_dir_all(&dir1).unwrap();
+        std::fs::write(dir1.join("inside.txt"), b"dir payload").unwrap();
+        std::fs::create_dir_all(dest.join("v1.0")).unwrap();
+
+        let report = bulk_transfer(
+            &[
+                file1.to_string_lossy().into_owned(),
+                dir1.to_string_lossy().into_owned(),
+            ],
+            &dest.to_string_lossy(),
+            false,
+            &StructureMode::Flatten,
+            ConflictPolicy::AutoRename,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.succeeded, 2);
+        assert_eq!(std::fs::read(dest.join("report.txt")).unwrap(), b"existing 0");
+        assert_eq!(std::fs::read(dest.join("report (1).txt")).unwrap(), b"existing 1");
+        assert_eq!(std::fs::read(dest.join("report (2).txt")).unwrap(), b"new report");
+        assert_eq!(
+            std::fs::read(dest.join("v1.0 (1)").join("inside.txt")).unwrap(),
+            b"dir payload"
+        );
+    }
+
+    #[test]
+    fn bulk_transfer_rejects_drive_root_move_into_self_and_same_path_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("parent");
+        let child_dir = src_dir.join("child");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        let f = src_dir.join("keep.txt");
+        std::fs::write(&f, b"intact").unwrap();
+
+        // Reject move/copy into self or descendant and bare drive root.
+        let report_into_child = bulk_transfer(
+            &[r"C:\".into(), src_dir.to_string_lossy().into_owned()],
+            &child_dir.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::Overwrite,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(report_into_child.succeeded, 0);
+        assert_eq!(report_into_child.errors.len(), 2);
+        assert!(f.exists());
+
+        // Reject overwriting when source and destination resolve to the exact same path.
+        let same_report = bulk_transfer(
+            &[f.to_string_lossy().into_owned()],
+            &src_dir.to_string_lossy(),
+            false,
+            &StructureMode::Flatten,
+            ConflictPolicy::Overwrite,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(same_report.succeeded, 0);
+        assert_eq!(same_report.errors.len(), 1);
+        assert_eq!(std::fs::read(&f).unwrap(), b"intact");
+    }
+
+    #[test]
+    fn bulk_zip_vietnamese_unicode_round_trip_and_verified_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("Tài liệu Tiếng Việt");
+        let sub_a = src_dir.join("nhánh một");
+        let sub_b = src_dir.join("nhánh hai");
+        std::fs::create_dir_all(&sub_a).unwrap();
+        std::fs::create_dir_all(&sub_b).unwrap();
+
+        let file_a = sub_a.join("báo cáo.txt");
+        let file_b = sub_b.join("báo cáo.txt");
+        std::fs::write(&file_a, "Nội dung 1 — Việt Nam".as_bytes()).unwrap();
+        std::fs::write(&file_b, "Nội dung 2 — Hồ Chí Minh".as_bytes()).unwrap();
+
+        // Flatten deduplicates colliding Vietnamese filenames and deletes originals ONLY after verify.
+        let zip_path = tmp.path().join("lưu trữ.zip");
+        let report = bulk_zip(
+            &[
+                file_a.to_string_lossy().into_owned(),
+                file_b.to_string_lossy().into_owned(),
+            ],
+            &zip_path.to_string_lossy(),
+            &StructureMode::Flatten,
+            true,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.succeeded, 2);
+        assert!(!file_a.exists());
+        assert!(!file_b.exists());
+        assert!(report.freed_bytes > 0);
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert_eq!(archive.len(), 2);
+        let entry0 = archive.by_index(0).unwrap().name().unwrap().into_owned();
+        let entry1 = archive.by_index(1).unwrap().name().unwrap().into_owned();
+        assert_eq!(entry0, "báo cáo.txt");
+        assert_eq!(entry1, "báo cáo (1).txt");
+    }
+
+    #[test]
+    fn bulk_transfer_and_zip_do_not_follow_junction_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret_dir = tmp.path().join("secret_target");
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        let secret_file = secret_dir.join("keep.txt");
+        std::fs::write(&secret_file, b"do not copy or delete").unwrap();
+
+        let src_wrapper = tmp.path().join("src_wrapper");
+        std::fs::create_dir_all(&src_wrapper).unwrap();
+        std::fs::write(src_wrapper.join("normal.txt"), b"normal").unwrap();
+        create_test_junction(&src_wrapper.join("junc"), &secret_dir);
+
+        let copy_dest = tmp.path().join("copy_dest");
+        let copy_report = bulk_transfer(
+            &[src_wrapper.to_string_lossy().into_owned()],
+            &copy_dest.to_string_lossy(),
+            false,
+            &StructureMode::Flatten,
+            ConflictPolicy::AutoRename,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(copy_report.errors.is_empty(), "{:?}", copy_report.errors);
+        assert_eq!(
+            std::fs::read(copy_dest.join("src_wrapper").join("normal.txt")).unwrap(),
+            b"normal"
+        );
+        assert!(!copy_dest.join("src_wrapper").join("junc").exists());
+        assert_eq!(std::fs::read(&secret_file).unwrap(), b"do not copy or delete");
+
+        let zip_path = tmp.path().join("safe.zip");
+        let zip_report = bulk_zip(
+            &[src_wrapper.to_string_lossy().into_owned()],
+            &zip_path.to_string_lossy(),
+            &StructureMode::PreserveRelative(tmp.path().to_string_lossy().into_owned()),
+            true,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(zip_report.errors.is_empty(), "{:?}", zip_report.errors);
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(
+            archive.by_index(0).unwrap().name().unwrap().as_ref(),
+            "src_wrapper/normal.txt"
+        );
+        // Junction target remains completely untouched!
+        assert_eq!(std::fs::read(&secret_file).unwrap(), b"do not copy or delete");
+    }
+
+    #[test]
+    fn bulk_dtos_serialize_with_camel_case_keys() {
+        assert_eq!(
+            serde_json::to_string(&ConflictPolicy::AutoRename).unwrap(),
+            "\"autoRename\""
+        );
+        assert_eq!(
+            serde_json::to_string(&StructureMode::Flatten).unwrap(),
+            "\"flatten\""
+        );
+        assert_eq!(
+            serde_json::to_string(&StructureMode::PreserveRelative("D:\\Root".into())).unwrap(),
+            "{\"preserveRelative\":\"D:\\\\Root\"}"
+        );
+    }
+
+    #[test]
+    fn bulk_transfer_skip_and_overwrite_policies_handle_readonly_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dest = tmp.path().join("dest");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let src_file = src.join("item.txt");
+        let dest_file = dest.join("item.txt");
+        std::fs::write(&src_file, b"new content").unwrap();
+        std::fs::write(&dest_file, b"old content").unwrap();
+
+        let mut perms = std::fs::metadata(&dest_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&dest_file, perms).unwrap();
+
+        // Skip leaves both destination and source untouched.
+        let skip_report = bulk_transfer(
+            &[src_file.to_string_lossy().into_owned()],
+            &dest.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::Skip,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(skip_report.errors.is_empty(), "{:?}", skip_report.errors);
+        assert_eq!(skip_report.succeeded, 0);
+        assert_eq!(std::fs::read(&dest_file).unwrap(), b"old content");
+        assert!(src_file.exists());
+
+        // Overwrite replaces even a readonly destination file and removes moved source.
+        let overwrite_report = bulk_transfer(
+            &[src_file.to_string_lossy().into_owned()],
+            &dest.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::Overwrite,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(overwrite_report.errors.is_empty(), "{:?}", overwrite_report.errors);
+        assert_eq!(overwrite_report.succeeded, 1);
+        assert_eq!(std::fs::read(&dest_file).unwrap(), b"new content");
+        assert!(!src_file.exists());
+
+        // Clear readonly if needed before tempdir cleanup.
+        let mut clean_perms = std::fs::metadata(&dest_file).unwrap().permissions();
+        clean_perms.set_readonly(false);
+        let _ = std::fs::set_permissions(&dest_file, clean_perms);
+    }
+
+    #[test]
+    fn bulk_zip_cancel_cleans_up_temp_file_and_keeps_originals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_file = tmp.path().join("keep.bin");
+        std::fs::write(&src_file, vec![9u8; 1024]).unwrap();
+
+        let zip_path = tmp.path().join("aborted.zip");
+        let cancel = ScanCancelToken::new();
+        cancel.cancel();
+
+        let report = bulk_zip(
+            &[src_file.to_string_lossy().into_owned()],
+            &zip_path.to_string_lossy(),
+            &StructureMode::Flatten,
+            true,
+            &cancel,
+            |_, _, _| {},
+        );
+        assert_eq!(report.succeeded, 0);
+        assert!(!zip_path.exists());
+        assert!(src_file.exists());
+        let left_tmp = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!left_tmp, "partial .tmp zip file should be cleaned up on cancel");
     }
 }

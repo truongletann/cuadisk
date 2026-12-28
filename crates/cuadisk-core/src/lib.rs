@@ -16,8 +16,8 @@ pub use duplicates::{
     DuplicateGroup, DuplicateProgress, HardlinkBatchOutcome, SmartSelectRule,
 };
 pub use file_ops::{
-    delete_paths, open_in_explorer, open_terminal_at, show_properties_dialog, BatchOpReport,
-    DeleteMode,
+    bulk_transfer, bulk_zip, delete_paths, open_in_explorer, open_terminal_at,
+    show_properties_dialog, BatchOpReport, ConflictPolicy, DeleteMode, StructureMode,
 };
 pub use filter::{DateField, FilterOverlay, FilterSpec};
 pub use query::{
