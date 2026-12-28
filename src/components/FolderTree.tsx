@@ -188,6 +188,16 @@ export function FolderTree({
           return;
         }
         const dirItems = page.items.filter((item) => item.isDir);
+        if (dirItems.length > 0) {
+          useAppStore.getState().registerNodeMeta(
+            tabId,
+            dirItems.map((item) => ({
+              nodeId: item.nodeId,
+              parentId: item.parentId,
+              path: item.path,
+            })),
+          );
+        }
         setChildrenCache((prev) => {
           const existing = append ? prev[parentId]?.items ?? [] : [];
           const seen = new Set(existing.map((i) => i.nodeId));
@@ -212,15 +222,17 @@ export function FolderTree({
           useAppStore.getState().setToastError(String(err));
         }
       } finally {
-        setLoadingIds((prev) => {
-          if (!prev.has(parentId)) return prev;
-          const next = new Set(prev);
-          next.delete(parentId);
-          return next;
-        });
+        if (gen === undefined || gen === fetchGenRef.current) {
+          setLoadingIds((prev) => {
+            if (!prev.has(parentId)) return prev;
+            const next = new Set(prev);
+            next.delete(parentId);
+            return next;
+          });
+        }
       }
     },
-    [scanId, sortBy, sortDir, sizeMode],
+    [scanId, sortBy, sortDir, sizeMode, tabId],
   );
 
   // Refresh root + all expanded branches when scan, sort, sizeMode, or dataVersion changes.
@@ -342,7 +354,7 @@ export function FolderTree({
   const selectNode = useCallback(
     (row: NodeRowDto) => {
       const store = useAppStore.getState();
-      store.setScope(tabId, row.nodeId);
+      store.setScope(tabId, row.nodeId, { parentId: row.parentId, path: row.path });
       store.setSelection(tabId, [row.nodeId], activeRowBytes(row, sizeMode));
     },
     [sizeMode, tabId],
@@ -363,21 +375,30 @@ export function FolderTree({
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (isEditableTarget(event.target)) return;
-      const nodeItems = flatItems.filter(
-        (item): item is Extract<FlatTreeItem, { kind: "node" }> => item.kind === "node",
-      );
-      const idx = nodeItems.findIndex((item) => item.row.nodeId === activeScopeId);
-      const current = idx >= 0 ? nodeItems[idx] : nodeItems[0];
+      const nodeEntries: Array<{
+        item: Extract<FlatTreeItem, { kind: "node" }>;
+        flatIndex: number;
+      }> = [];
+      for (let i = 0; i < flatItems.length; i += 1) {
+        const entry = flatItems[i];
+        if (entry.kind === "node") {
+          nodeEntries.push({ item: entry, flatIndex: i });
+        }
+      }
+      const pos = nodeEntries.findIndex((entry) => entry.item.row.nodeId === activeScopeId);
+      const current = pos >= 0 ? nodeEntries[pos].item : nodeEntries[0]?.item;
       if (!current) return;
 
-      if (event.key === "ArrowDown" && idx >= 0 && idx + 1 < nodeItems.length) {
+      if (event.key === "ArrowDown" && pos >= 0 && pos + 1 < nodeEntries.length) {
         event.preventDefault();
-        selectNode(nodeItems[idx + 1].row);
-        virtualizer.scrollToIndex(idx + 1);
-      } else if (event.key === "ArrowUp" && idx > 0) {
+        const nextEntry = nodeEntries[pos + 1];
+        selectNode(nextEntry.item.row);
+        virtualizer.scrollToIndex(nextEntry.flatIndex);
+      } else if (event.key === "ArrowUp" && pos > 0) {
         event.preventDefault();
-        selectNode(nodeItems[idx - 1].row);
-        virtualizer.scrollToIndex(idx - 1);
+        const prevEntry = nodeEntries[pos - 1];
+        selectNode(prevEntry.item.row);
+        virtualizer.scrollToIndex(prevEntry.flatIndex);
       } else if (event.key === "ArrowRight" && current.canExpand && !current.isExpanded) {
         event.preventDefault();
         toggleExpand(current.row.nodeId);

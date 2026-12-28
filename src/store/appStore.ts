@@ -29,6 +29,8 @@ export interface ScanTabState {
   progress: ScanProgressEvent | null;
   summary: ScanSummaryDto | null;
   activeScopeId: number;
+  scopeParents: Record<number, number>;
+  scopePaths: Record<number, string>;
   activeFilter: FilterSpec | null;
   selectedNodeIds: number[];
   selectedBytes: number;
@@ -72,7 +74,15 @@ export interface AppStoreState {
   failScan: (event: ScanErrorEvent) => void;
   setActiveTab: (tabId: string) => void;
   closeTab: (tabId: string) => string | null;
-  setScope: (tabId: string, nodeId: number) => void;
+  setScope: (
+    tabId: string,
+    nodeId: number,
+    meta?: { parentId: number; path: string },
+  ) => void;
+  registerNodeMeta: (
+    tabId: string,
+    entries: Array<{ nodeId: number; parentId: number; path: string }>,
+  ) => void;
   setSelection: (tabId: string, nodeIds: number[], totalBytes: number) => void;
   setTabSummary: (tabId: string, summary: ScanSummaryDto) => void;
   setTabFilter: (tabId: string, filter: FilterSpec | null) => void;
@@ -185,6 +195,8 @@ function createActions(): Omit<
         progress: null,
         summary: null,
         activeScopeId: 0,
+        scopeParents: {},
+        scopePaths: {},
         activeFilter: null,
         selectedNodeIds: [],
         selectedBytes: 0,
@@ -339,14 +351,64 @@ function createActions(): Omit<
       return closedScanId;
     },
 
-    setScope: (tabId, nodeId) =>
+    setScope: (tabId, nodeId, meta) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) => {
+          if (tab.id !== tabId) {
+            return tab;
+          }
+          const nextParents =
+            meta && tab.scopeParents[nodeId] !== meta.parentId
+              ? { ...tab.scopeParents, [nodeId]: meta.parentId }
+              : tab.scopeParents;
+          const nextPaths =
+            meta && tab.scopePaths[nodeId] !== meta.path
+              ? { ...tab.scopePaths, [nodeId]: meta.path }
+              : tab.scopePaths;
+          return {
+            ...tab,
+            activeScopeId: nodeId,
+            scopeParents: nextParents,
+            scopePaths: nextPaths,
+            selectedNodeIds: [],
+            selectedBytes: 0,
+          };
+        }),
+      })),
+
+    registerNodeMeta: (tabId, entries) => {
+      if (entries.length === 0) return;
+      const targetTab = state.tabs.find((tab) => tab.id === tabId);
+      if (!targetTab) return;
+      let parentsChanged = false;
+      let pathsChanged = false;
+      let nextParents = targetTab.scopeParents;
+      let nextPaths = targetTab.scopePaths;
+      for (const entry of entries) {
+        if (nextParents[entry.nodeId] !== entry.parentId) {
+          if (!parentsChanged) {
+            nextParents = { ...nextParents };
+            parentsChanged = true;
+          }
+          nextParents[entry.nodeId] = entry.parentId;
+        }
+        if (entry.path && nextPaths[entry.nodeId] !== entry.path) {
+          if (!pathsChanged) {
+            nextPaths = { ...nextPaths };
+            pathsChanged = true;
+          }
+          nextPaths[entry.nodeId] = entry.path;
+        }
+      }
+      if (!parentsChanged && !pathsChanged) return;
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.id === tabId
-            ? { ...tab, activeScopeId: nodeId, selectedNodeIds: [], selectedBytes: 0 }
+            ? { ...tab, scopeParents: nextParents, scopePaths: nextPaths }
             : tab,
         ),
-      })),
+      }));
+    },
 
     setSelection: (tabId, nodeIds, totalBytes) =>
       updateState((prev) => ({

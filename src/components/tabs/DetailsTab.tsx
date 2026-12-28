@@ -50,12 +50,11 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
-  const dataVersion = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.dataVersion ?? 0,
-  );
-  const rootPath = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.rootPath ?? "",
-  );
+  const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
+  const dataVersion = tabMeta?.dataVersion ?? 0;
+  const rootPath = tabMeta?.rootPath ?? "";
+  const scopeParents = tabMeta?.scopeParents;
+  const scopePaths = tabMeta?.scopePaths;
 
   const [sortBy, setSortBy] = useState<SortColumn>("size");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
@@ -72,7 +71,6 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<number | null>(null);
   const fetchGenRef = useRef(0);
-  const parentMapRef = useRef<Map<number, number>>(new Map());
 
   const ops = useNodeOperations({
     tabId,
@@ -98,10 +96,15 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
           limit: PAGE_SIZE,
         });
         if (gen !== fetchGenRef.current) return;
-        for (const item of page.items) {
-          if (item.isDir) {
-            parentMapRef.current.set(item.nodeId, item.parentId);
-          }
+        const dirMeta = page.items
+          .filter((item) => item.isDir)
+          .map((item) => ({
+            nodeId: item.nodeId,
+            parentId: item.parentId,
+            path: item.path,
+          }));
+        if (dirMeta.length > 0) {
+          useAppStore.getState().registerNodeMeta(tabId, dirMeta);
         }
         setRows((prev) => (append ? [...prev, ...page.items] : page.items));
         setTotal(page.total);
@@ -115,7 +118,7 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
         }
       }
     },
-    [scanId, scopeNodeId, sortBy, sortDir, sizeMode],
+    [scanId, scopeNodeId, sortBy, sortDir, sizeMode, tabId],
   );
 
   useEffect(() => {
@@ -154,10 +157,11 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
 
   const navigateUp = useCallback(() => {
     if (scopeNodeId === rootId) return;
-    const parentId =
-      parentMapRef.current.get(scopeNodeId) ?? rows[0]?.parentId ?? rootId;
-    useAppStore.getState().setScope(tabId, parentId);
-  }, [rootId, rows, scopeNodeId, tabId]);
+    const knownParent = scopeParents?.[scopeNodeId];
+    const nextScope =
+      knownParent !== undefined && knownParent !== scopeNodeId ? knownParent : rootId;
+    useAppStore.getState().setScope(tabId, nextScope);
+  }, [rootId, scopeNodeId, scopeParents, tabId]);
 
   const handleSort = (col: ColDef) => {
     if (sortBy === col.key) {
@@ -207,8 +211,10 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
 
     if (event.key === "Enter" && selectedRows.length === 1 && selectedRows[0].isDir) {
       event.preventDefault();
-      parentMapRef.current.set(selectedRows[0].nodeId, selectedRows[0].parentId);
-      useAppStore.getState().setScope(tabId, selectedRows[0].nodeId);
+      useAppStore.getState().setScope(tabId, selectedRows[0].nodeId, {
+        parentId: selectedRows[0].parentId,
+        path: selectedRows[0].path,
+      });
       return;
     }
 
@@ -241,6 +247,8 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
   );
 
   const remaining = Math.max(0, total - rows.length);
+  const currentScopePath =
+    scopeNodeId === rootId ? rootPath : (scopePaths?.[scopeNodeId] ?? rootPath);
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">
@@ -258,9 +266,9 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
         <span
           className="truncate text-[11px]"
           style={{ color: "var(--text-secondary)", fontFamily: "var(--font-mono)" }}
-          title={rootPath}
+          title={currentScopePath}
         >
-          {scopeNodeId === rootId ? rootPath : rows[0] ? rows[0].path.slice(0, rows[0].path.lastIndexOf("\\")) || rootPath : rootPath}
+          {currentScopePath}
         </span>
         <span className="ml-auto flex items-center gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
           {loading && <Loader2 size={12} className="animate-spin" />}
@@ -351,8 +359,10 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
                       onClick={(e) => handleRowClick(e, vRow.index)}
                       onDoubleClick={() => {
                         if (row.isDir) {
-                          parentMapRef.current.set(row.nodeId, row.parentId);
-                          useAppStore.getState().setScope(tabId, row.nodeId);
+                          useAppStore.getState().setScope(tabId, row.nodeId, {
+                            parentId: row.parentId,
+                            path: row.path,
+                          });
                         }
                       }}
                       onContextMenu={(e) => {

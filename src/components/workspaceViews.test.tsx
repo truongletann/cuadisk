@@ -3,6 +3,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeleteNodesResult, NodeRowDto, PageResult, ScanSummaryDto } from "../types/api";
 import { resetAppStore, useAppStore } from "../store/appStore";
 
+const scrollToIndexSpy = vi.fn();
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-virtual")>();
+  return {
+    ...actual,
+    useVirtualizer: (opts: Parameters<typeof actual.useVirtualizer>[0]) => {
+      const virtualizer = actual.useVirtualizer(opts);
+      const origScrollToIndex = virtualizer.scrollToIndex.bind(virtualizer);
+      virtualizer.scrollToIndex = (index: number, options?: Parameters<typeof origScrollToIndex>[1]) => {
+        scrollToIndexSpy(index);
+        return origScrollToIndex(index, options);
+      };
+      return virtualizer;
+    },
+  };
+});
+
 vi.mock("../lib/ipc", () => ({
   isTauriRuntime: () => true,
   getTreeChildren: vi.fn(),
@@ -375,5 +393,180 @@ describe("Task 9 workspace views", () => {
     // Switch to placeholder tab
     fireEvent.click(screen.getByRole("tab", { name: "Windows Bloat" }));
     expect(await screen.findByText(/Task 14/i)).toBeInTheDocument();
+  });
+
+  it("DetailsTab Up button navigates to true parent when subfolder was selected from FolderTree (including empty subfolder)", async () => {
+    const ROW_SUB_WITH_LEAF: NodeRowDto = {
+      ...ROW_SUBFOLDER,
+      hasChildren: true,
+      folderCount: 1,
+    };
+    const ROW_SUB_LEAF: NodeRowDto = {
+      ...ROW_SUBFOLDER,
+      nodeId: 12,
+      parentId: 11,
+      name: "leaf",
+      path: "D:\\Projects\\alpha\\sub\\leaf",
+      hasChildren: false,
+      folderCount: 0,
+    };
+    const ROW_LEAF_CHILD: NodeRowDto = {
+      ...ROW_FILE_SMALL,
+      nodeId: 25,
+      parentId: 12,
+      name: "inside.txt",
+      path: "D:\\Projects\\alpha\\sub\\leaf\\inside.txt",
+    };
+
+    vi.mocked(ipc.getTreeChildren).mockImplementation(async ({ parentId }) => {
+      if (parentId === 0) return pageOf([ROW_FOLDER_A]);
+      if (parentId === 10) return pageOf([ROW_SUB_WITH_LEAF]);
+      if (parentId === 11) return pageOf([ROW_SUB_LEAF]);
+      if (parentId === 12) return pageOf([ROW_LEAF_CHILD]);
+      return pageOf([]);
+    });
+
+    function SyncedHarness() {
+      const scopeNodeId = useAppStore((s) => s.tabs[0]?.activeScopeId ?? 0);
+      return (
+        <>
+          <FolderTree
+            tabId={SUMMARY.scanId}
+            scanId={SUMMARY.scanId}
+            rootId={0}
+            rootLabel="D:\\Projects"
+          />
+          <DetailsTab
+            tabId={SUMMARY.scanId}
+            scanId={SUMMARY.scanId}
+            scopeNodeId={scopeNodeId}
+            rootId={0}
+          />
+        </>
+      );
+    }
+
+    render(<SyncedHarness />);
+
+    const alphaRow = (await screen.findAllByText("alpha"))[0].closest("[data-node-id]") as HTMLElement;
+    fireEvent.click(within(alphaRow).getByRole("button", { name: /expand/i }));
+    const subLabel = await screen.findByText("sub");
+    const subRow = subLabel.closest("[data-node-id]") as HTMLElement;
+    fireEvent.click(within(subRow).getByRole("button", { name: /expand/i }));
+    const leafLabel = await screen.findByText("leaf");
+
+    // Select nested subfolder `leaf` (parent = 11, NOT 0!) from FolderTree
+    fireEvent.click(leafLabel);
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs[0].activeScopeId).toBe(12);
+    });
+    expect(await screen.findByText("inside.txt")).toBeInTheDocument();
+
+    // Clicking Up in DetailsTab must go to `sub` (nodeId 11), NOT stay on 12 or jump straight to root 0
+    fireEvent.click(screen.getByRole("button", { name: /^up$/i }));
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs[0].activeScopeId).toBe(11);
+    });
+
+    // Backspace goes from `sub` (11) to `alpha` (10)
+    const detailsGrid = screen.getByRole("table", { name: "Details" });
+    fireEvent.keyDown(detailsGrid, { key: "Backspace" });
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs[0].activeScopeId).toBe(10);
+    });
+  });
+
+  it("FolderTree ArrowDown scrolls to the exact flatItems index when a loadMore row precedes the target", async () => {
+    scrollToIndexSpy.mockClear();
+    const ROW_FOLDER_B: NodeRowDto = {
+      ...ROW_FOLDER_A,
+      nodeId: 30,
+      parentId: 0,
+      name: "beta",
+      path: "D:\\Projects\\beta",
+      hasChildren: false,
+      folderCount: 0,
+    };
+
+    vi.mocked(ipc.getTreeChildren).mockImplementation(async ({ parentId }) => {
+      if (parentId === 0) {
+        return pageOf([ROW_FOLDER_A, ROW_FOLDER_B], 2);
+      }
+      if (parentId === 10) {
+        // total > items.length inserts a `loadMore` row directly after `sub`!
+        return { items: [ROW_SUBFOLDER], total: 600, offset: 0, limit: 500 };
+      }
+      return pageOf([]);
+    });
+
+    render(
+      <FolderTree
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        rootId={0}
+        rootLabel="D:\\Projects"
+      />,
+    );
+
+    const alphaLabel = await screen.findByText("alpha");
+    const alphaRow = alphaLabel.closest("[data-node-id]") as HTMLElement;
+    fireEvent.click(within(alphaRow).getByRole("button", { name: /expand/i }));
+    const subLabel = await screen.findByText("sub");
+    expect(await screen.findByText(/load more/i)).toBeInTheDocument();
+
+    // flatItems: [0: root, 1: alpha, 2: sub, 3: loadMore, 4: beta]
+    fireEvent.click(subLabel);
+    expect(useAppStore.getState().tabs[0].activeScopeId).toBe(11);
+
+    const treeGrid = screen.getByRole("table", { name: "Folders" });
+    fireEvent.keyDown(treeGrid, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(useAppStore.getState().tabs[0].activeScopeId).toBe(30);
+    });
+    expect(scrollToIndexSpy).toHaveBeenLastCalledWith(4);
+  });
+
+  it("FolderTree ignores stale fetchBranch finally cleanup when a newer generation is in flight", async () => {
+    const deferred = () => {
+      let resolve!: (val: PageResult<NodeRowDto>) => void;
+      const promise = new Promise<PageResult<NodeRowDto>>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    const req1 = deferred();
+    const req2 = deferred();
+    let callCount = 0;
+    vi.mocked(ipc.getTreeChildren).mockImplementation(() => {
+      callCount += 1;
+      return callCount === 1 ? req1.promise : req2.promise;
+    });
+
+    render(
+      <FolderTree
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        rootId={0}
+        rootLabel={"D:\\Projects"}
+      />,
+    );
+
+    expect(callCount).toBe(1);
+    // Trigger generation 2 by toggling sort order while req1 is still pending.
+    fireEvent.click(screen.getByRole("columnheader", { name: /size/i }));
+    await waitFor(() => expect(callCount).toBe(2));
+
+    // Resolve stale req1 first: spinner must remain because req2 is still in flight.
+    req1.resolve(pageOf([ROW_FOLDER_A]));
+    await new Promise((r) => setTimeout(r, 20));
+    const rootCollapseBtn = screen.getByRole("button", { name: /collapse d:\\projects/i });
+    expect(rootCollapseBtn.querySelector(".animate-spin")).not.toBeNull();
+
+    // Resolving current req2 clears the spinner.
+    req2.resolve(pageOf([ROW_FOLDER_A]));
+    await waitFor(() => {
+      expect(rootCollapseBtn.querySelector(".animate-spin")).toBeNull();
+    });
   });
 });
