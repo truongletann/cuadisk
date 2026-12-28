@@ -37,7 +37,7 @@ pub(crate) fn round_up_to_cluster(size: u64, cluster_size: u64) -> u64 {
     }
 }
 
-fn build_excludes(patterns: &[String]) -> CoreResult<Option<GlobSet>> {
+pub(crate) fn build_excludes(patterns: &[String]) -> CoreResult<Option<GlobSet>> {
     let mut builder = GlobSetBuilder::new();
     let mut count = 0usize;
     for raw in patterns {
@@ -64,7 +64,7 @@ fn build_excludes(patterns: &[String]) -> CoreResult<Option<GlobSet>> {
 }
 
 #[inline]
-fn is_excluded(excludes: &Option<GlobSet>, name: &str, full_slash_path: &str) -> bool {
+pub(crate) fn is_excluded(excludes: &Option<GlobSet>, name: &str, full_slash_path: &str) -> bool {
     let Some(set) = excludes else {
         return false;
     };
@@ -656,7 +656,7 @@ fn query_compressed_file_size(path: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn path_to_wide_null(path: &Path) -> Vec<u16> {
+pub(crate) fn path_to_wide_null(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
     path.as_os_str()

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub use crate::store::ScanMode;
 use crate::{CoreResult, ScanStore};
 
+pub mod mft_parser;
+pub mod mft_reader;
 pub mod win32_walker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +155,60 @@ pub fn scan_targets(
     cancel: &ScanCancelToken,
     on_progress: impl Fn(ScanProgress) + Send + Sync,
 ) -> CoreResult<ScanStore> {
-    win32_walker::walk_targets(opts, cancel, on_progress)
+    scan_targets_with(
+        opts,
+        is_drive_mft_eligible,
+        |letter| mft_reader::scan_ntfs_mft(letter, &opts.exclude_patterns, cancel, &on_progress),
+        || win32_walker::walk_targets(opts, cancel, &on_progress),
+    )
+}
+
+fn single_local_drive_root(targets: &[String]) -> Option<char> {
+    if targets.len() != 1 {
+        return None;
+    }
+    let normalized = normalize_display_target(&targets[0]);
+    let bytes = normalized.as_bytes();
+    if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        Some(bytes[0].to_ascii_uppercase() as char)
+    } else {
+        None
+    }
+}
+
+fn is_drive_mft_eligible(letter: char) -> bool {
+    let target = format!("{letter}:\\");
+    crate::drives::list_drives()
+        .map(|drives| {
+            drives
+                .iter()
+                .any(|d| d.root.eq_ignore_ascii_case(&target) && d.mft_eligible)
+        })
+        .unwrap_or(false)
+}
+
+fn scan_targets_with<FMft, FWin32>(
+    opts: &ScanOptions,
+    is_mft_eligible: impl Fn(char) -> bool,
+    try_mft: FMft,
+    fallback_win32: FWin32,
+) -> CoreResult<ScanStore>
+where
+    FMft: FnOnce(char) -> CoreResult<ScanStore>,
+    FWin32: FnOnce() -> CoreResult<ScanStore>,
+{
+    if opts.prefer_mft {
+        if let Some(letter) = single_local_drive_root(&opts.targets) {
+            if is_mft_eligible(letter) {
+                match try_mft(letter) {
+                    Ok(store) => return Ok(store),
+                    Err(crate::CoreError::AccessDenied(_)) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+    }
+    fallback_win32()
 }
 
 #[cfg(test)]
@@ -238,5 +293,104 @@ mod tests {
         assert!(prog_json.contains("\"elapsedMs\""));
         assert!(prog_json.contains("\"topChildren\""));
         assert!(prog_json.contains("\"isDir\""));
+    }
+
+    #[test]
+    fn single_local_drive_root_matches_only_drive_roots() {
+        assert_eq!(single_local_drive_root(&[r"C:\".into()]), Some('C'));
+        assert_eq!(single_local_drive_root(&["d:/".into()]), Some('D'));
+        assert_eq!(single_local_drive_root(&[r"\\?\e:\".into()]), Some('E'));
+        assert_eq!(single_local_drive_root(&[r"F:".into()]), Some('F'));
+        assert_eq!(single_local_drive_root(&[r"C:\Users".into()]), None);
+        assert_eq!(single_local_drive_root(&[r"\\server\share".into()]), None);
+        assert_eq!(
+            single_local_drive_root(&[r"C:\".into(), r"D:\".into()]),
+            None
+        );
+        assert_eq!(single_local_drive_root(&[]), None);
+    }
+
+    #[test]
+    fn scan_targets_with_falls_back_to_win32_on_access_denied() {
+        use std::cell::Cell;
+        let opts = ScanOptions {
+            targets: vec![r"C:\".into()],
+            prefer_mft: true,
+            exclude_patterns: vec![],
+        };
+        let mft_called = Cell::new(false);
+        let win32_called = Cell::new(false);
+
+        let store = scan_targets_with(
+            &opts,
+            |ch| ch == 'C',
+            |ch| {
+                assert_eq!(ch, 'C');
+                mft_called.set(true);
+                Err(crate::CoreError::AccessDenied("need admin".into()))
+            },
+            || {
+                win32_called.set(true);
+                Ok(ScanStore::new(r"C:\", ScanMode::Win32))
+            },
+        )
+        .unwrap();
+
+        assert!(mft_called.get());
+        assert!(win32_called.get());
+        assert_eq!(store.scan_mode(), ScanMode::Win32);
+    }
+
+    #[test]
+    fn scan_targets_with_propagates_cancel_and_skips_mft_when_ineligible_or_disabled() {
+        let opts = ScanOptions {
+            targets: vec![r"C:\".into()],
+            prefer_mft: true,
+            exclude_patterns: vec![],
+        };
+        let cancelled = scan_targets_with(
+            &opts,
+            |_| true,
+            |_| Err(crate::CoreError::Cancelled),
+            || panic!("must not fall back to win32 on cancellation"),
+        );
+        assert!(matches!(cancelled, Err(crate::CoreError::Cancelled)));
+
+        let disabled = ScanOptions {
+            targets: vec![r"C:\".into()],
+            prefer_mft: false,
+            exclude_patterns: vec![],
+        };
+        let store = scan_targets_with(
+            &disabled,
+            |_| true,
+            |_| panic!("must not invoke mft when prefer_mft=false"),
+            || Ok(ScanStore::new(r"C:\", ScanMode::Win32)),
+        )
+        .unwrap();
+        assert_eq!(store.scan_mode(), ScanMode::Win32);
+
+        let non_ntfs = scan_targets_with(
+            &opts,
+            |_| false,
+            |_| panic!("must not invoke mft on non-NTFS volume"),
+            || Ok(ScanStore::new(r"C:\", ScanMode::Win32)),
+        )
+        .unwrap();
+        assert_eq!(non_ntfs.scan_mode(), ScanMode::Win32);
+
+        let subdir = ScanOptions {
+            targets: vec![r"C:\Users".into()],
+            prefer_mft: true,
+            exclude_patterns: vec![],
+        };
+        let store_sub = scan_targets_with(
+            &subdir,
+            |_| true,
+            |_| panic!("must not invoke mft for subdirectory target"),
+            || Ok(ScanStore::new(r"C:\Users", ScanMode::Win32)),
+        )
+        .unwrap();
+        assert_eq!(store_sub.scan_mode(), ScanMode::Win32);
     }
 }
