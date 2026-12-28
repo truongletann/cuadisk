@@ -76,26 +76,23 @@ pub fn to_extended_path(path: &Path) -> PathBuf {
         .map(|&c| if c == SLASH { BACKSLASH } else { c })
         .collect();
 
-    if normalized.starts_with(&[BACKSLASH, BACKSLASH]) {
-        if normalized.starts_with(&[BACKSLASH, BACKSLASH, QUESTION, BACKSLASH])
-            || normalized.starts_with(&[BACKSLASH, BACKSLASH, DOT, BACKSLASH])
-        {
-            return PathBuf::from(OsString::from_wide(&normalized));
-        }
-        let mut out: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
-        out.extend_from_slice(&normalized[2..]);
-        return PathBuf::from(OsString::from_wide(&out));
+    if normalized.starts_with(&[BACKSLASH, BACKSLASH, QUESTION, BACKSLASH])
+        || normalized.starts_with(&[BACKSLASH, BACKSLASH, DOT, BACKSLASH])
+    {
+        return PathBuf::from(OsString::from_wide(&normalized));
     }
 
-    let has_drive_prefix = normalized.len() >= 2
+    let is_unc = normalized.starts_with(&[BACKSLASH, BACKSLASH]);
+    let has_drive_root = normalized.len() >= 3
         && normalized[0] < 128
         && (normalized[0] as u8).is_ascii_alphabetic()
-        && normalized[1] == COLON;
-    let has_dot_segment = normalized.split(|&c| c == BACKSLASH).any(|seg| {
-        seg == [DOT] || seg == [DOT, DOT]
-    });
+        && normalized[1] == COLON
+        && normalized[2] == BACKSLASH;
+    let has_dot_segment = normalized
+        .split(|&c| c == BACKSLASH)
+        .any(|seg| seg == [DOT] || seg == [DOT, DOT]);
 
-    if !has_drive_prefix || has_dot_segment {
+    if (!has_drive_root && !is_unc) || has_dot_segment {
         if let Ok(abs) = std::path::absolute(path) {
             normalized = abs
                 .as_os_str()
@@ -107,16 +104,16 @@ pub fn to_extended_path(path: &Path) -> PathBuf {
             {
                 return PathBuf::from(OsString::from_wide(&normalized));
             }
-            if normalized.starts_with(&[BACKSLASH, BACKSLASH]) {
-                let mut out: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
-                out.extend_from_slice(&normalized[2..]);
-                return PathBuf::from(OsString::from_wide(&out));
-            }
         }
     }
 
-    let mut out: Vec<u16> = r"\\?\".encode_utf16().collect();
-    out.extend_from_slice(&normalized);
+    let (prefix, rest) = if normalized.starts_with(&[BACKSLASH, BACKSLASH]) {
+        (r"\\?\UNC\", &normalized[2..])
+    } else {
+        (r"\\?\", &normalized[..])
+    };
+    let mut out: Vec<u16> = prefix.encode_utf16().collect();
+    out.extend_from_slice(rest);
     PathBuf::from(OsString::from_wide(&out))
 }
 
@@ -189,6 +186,26 @@ mod tests {
             to_extended_path(Path::new(r"\\?\UNC\server\share\dir")),
             PathBuf::from(r"\\?\UNC\server\share\dir")
         );
+        assert_eq!(
+            to_extended_path(Path::new(r"\\server\share\a\..\b")),
+            PathBuf::from(r"\\?\UNC\server\share\b")
+        );
+        let expected_c_drive = std::path::absolute(Path::new("C:")).unwrap();
+        let actual_c_drive = to_extended_path(Path::new("C:"));
+        assert_eq!(
+            actual_c_drive,
+            PathBuf::from(format!(r"\\?\{}", expected_c_drive.to_string_lossy()))
+        );
+        assert!(actual_c_drive.to_string_lossy().starts_with(r"\\?\C:\"));
+
+        let expected_c_rel = std::path::absolute(Path::new(r"C:foo\bar")).unwrap();
+        let actual_c_rel = to_extended_path(Path::new(r"C:foo\bar"));
+        assert_eq!(
+            actual_c_rel,
+            PathBuf::from(format!(r"\\?\{}", expected_c_rel.to_string_lossy()))
+        );
+        assert!(actual_c_rel.to_string_lossy().starts_with(r"\\?\C:\"));
+        assert!(actual_c_rel.to_string_lossy().ends_with(r"\foo\bar"));
     }
 
     #[test]
