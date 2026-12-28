@@ -5,6 +5,7 @@ import { RightWorkspace } from "./components/RightWorkspace";
 import { ScanTabs } from "./components/ScanTabs";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
+import { isFilterSpecEmpty } from "./lib/filter";
 import { formatBytes, formatCount, formatDuration, formatScanMode } from "./lib/format";
 import { t } from "./lib/i18n";
 import {
@@ -21,9 +22,11 @@ import {
   pickFolder,
   relaunchAsAdmin,
   rescanBranch,
+  setTreeFilter,
   startScan,
 } from "./lib/ipc";
 import { getActiveTab, useAppStore } from "./store/appStore";
+import type { FilterSpec } from "./types/api";
 
 const MIN_LEFT_PANE_PX = 220;
 const MAX_LEFT_PANE_PX = 760;
@@ -198,12 +201,32 @@ export default function App() {
     try {
       const summary = await clearTreeFilter(scanId);
       const store = useAppStore.getState();
+      store.setFilterBarText("");
       store.setTabFilter(scanId, null);
       store.setTabSummary(scanId, summary);
     } catch (err) {
       useAppStore.getState().setToastError(String(err));
     }
   }, []);
+
+  const handleApplyFilter = useCallback(
+    async (scanId: string, filterSpec: FilterSpec) => {
+      if (!isTauriRuntime()) return;
+      if (isFilterSpecEmpty(filterSpec)) {
+        await handleClearFilter(scanId);
+        return;
+      }
+      try {
+        const summary = await setTreeFilter(scanId, filterSpec);
+        const store = useAppStore.getState();
+        store.setTabFilter(scanId, filterSpec);
+        store.setTabSummary(scanId, summary);
+      } catch (err) {
+        useAppStore.getState().setToastError(String(err));
+      }
+    },
+    [handleClearFilter],
+  );
 
   const handleSplitterMouseDown = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -239,6 +262,8 @@ export default function App() {
         onRescan={(scanId) => void handleRescan(scanId)}
         onPickFolder={() => void handlePickFolder()}
         onRelaunchAdmin={() => void handleRelaunchAdmin()}
+        onApplyFilter={(scanId, spec) => void handleApplyFilter(scanId, spec)}
+        onClearFilter={(scanId) => void handleClearFilter(scanId)}
         dropdownOpenSignal={dropdownOpenSignal}
       />
 

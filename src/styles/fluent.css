@@ -1005,3 +1005,73 @@ body,
 .fluent-age-bar-row[data-selected="true"] {
   background: var(--bg-row-selected);
 }
+
+/* Search & Dev Sweeper panels */
+.fluent-filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.fluent-input-plain {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+  width: 100%;
+  user-select: text;
+}
+
+.fluent-input-plain:focus {
+  border-color: var(--border-focus);
+}
+
+.fluent-input-plain::placeholder {
+  color: var(--text-muted);
+}
+
+.fluent-sweeper-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-alt);
+  overflow: hidden;
+}
+
+.fluent-sweeper-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.fluent-sweeper-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.fluent-sweeper-row:last-child {
+  border-bottom: none;
+}
+
+.fluent-sweeper-row:hover {
+  background: var(--bg-row-hover);
+}
+
+.fluent-sweeper-row[data-checked="true"] {
+  background: var(--bg-row-selected);
+}

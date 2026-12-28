@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Camera,
   ChevronDown,
@@ -12,13 +12,21 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   Sun,
+  X,
 } from "lucide-react";
+import {
+  buildToolbarFilterSpec,
+  isFilterSpecEmpty,
+  type NodeKindFilter,
+  type SizeUnitOption,
+} from "../lib/filter";
 import { buildTabLabel, formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { getActiveTab, useAppStore } from "../store/appStore";
-import type { UnitMode } from "../types/api";
+import type { FilterSpec, UnitMode } from "../types/api";
 
 export interface ToolbarProps {
   onScan: (targets?: string[]) => void;
@@ -26,7 +34,8 @@ export interface ToolbarProps {
   onRescan: (scanId: string) => void;
   onPickFolder: () => void;
   onRelaunchAdmin: () => void;
-  onFilterSubmit?: (text: string) => void;
+  onApplyFilter?: (scanId: string, filterSpec: FilterSpec) => void;
+  onClearFilter?: (scanId: string) => void;
   onExportClick?: () => void;
   onSnapshotClick?: () => void;
   onSettingsClick?: () => void;
@@ -45,7 +54,8 @@ export function Toolbar({
   onRescan,
   onPickFolder,
   onRelaunchAdmin,
-  onFilterSubmit,
+  onApplyFilter,
+  onClearFilter,
   onExportClick,
   onSnapshotClick,
   onSettingsClick,
@@ -69,6 +79,16 @@ export function Toolbar({
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const [advOpen, setAdvOpen] = useState(false);
+  const [minSizeText, setMinSizeText] = useState("");
+  const [minSizeUnit, setMinSizeUnit] = useState<SizeUnitOption>("mb");
+  const [kindFilter, setKindFilter] = useState<NodeKindFilter>("all");
+  const [regexText, setRegexText] = useState("");
+  const advRef = useRef<HTMLDivElement>(null);
+  const prevFilterActiveRef = useRef(false);
+  const advMinSizeId = useId();
+  const advRegexId = useId();
 
   useEffect(() => {
     if (dropdownOpenSignal > 0) {
@@ -96,9 +116,82 @@ export function Toolbar({
     };
   }, [dropdownOpen]);
 
+  useEffect(() => {
+    if (!advOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (advRef.current && !advRef.current.contains(e.target as Node)) {
+        setAdvOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setAdvOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [advOpen]);
+
   const isScanning = activeTab?.status === "scanning";
   const canRescan = Boolean(activeTab && activeTab.status !== "scanning");
   const canScan = selectedTargets.length > 0;
+  const canFilter = Boolean(activeTab && activeTab.status === "ready" && onApplyFilter);
+  const filterActive = Boolean(activeTab?.summary?.hasFilter || activeTab?.activeFilter);
+
+  useEffect(() => {
+    if (prevFilterActiveRef.current && !filterActive) {
+      setRegexText("");
+      setMinSizeText("");
+      setMinSizeUnit("mb");
+      setKindFilter("all");
+      setAdvOpen(false);
+    }
+    prevFilterActiveRef.current = filterActive;
+  }, [filterActive]);
+
+  useEffect(() => {
+    setAdvOpen(false);
+  }, [activeTab?.id]);
+  const hasFilterInput = Boolean(
+    filterBarText.trim() ||
+      regexText.trim() ||
+      minSizeText.trim() ||
+      kindFilter !== "all" ||
+      filterActive,
+  );
+
+  const submitLiveFilter = () => {
+    if (!activeTab || !canFilter) return;
+    const spec = buildToolbarFilterSpec({
+      text: filterBarText,
+      regex: regexText,
+      minSizeText,
+      minSizeUnit,
+      kindFilter,
+    });
+    if (isFilterSpecEmpty(spec)) {
+      onClearFilter?.(activeTab.scanId);
+    } else {
+      onApplyFilter?.(activeTab.scanId, spec);
+    }
+    setAdvOpen(false);
+  };
+
+  const handleClearLiveFilter = () => {
+    setFilterBarText("");
+    setRegexText("");
+    setMinSizeText("");
+    setMinSizeUnit("mb");
+    setKindFilter("all");
+    setAdvOpen(false);
+    if (activeTab && filterActive) {
+      onClearFilter?.(activeTab.scanId);
+    }
+  };
 
   const customTargets = selectedTargets.filter(
     (target) => !drives.some((d) => d.root.toLowerCase() === target.toLowerCase()),
@@ -368,32 +461,182 @@ export function Toolbar({
         <option value="kb">{t(locale, "unit.kb")}</option>
       </select>
 
-      <div className="relative flex-1" style={{ minWidth: 120, maxWidth: 260 }}>
-        <Filter
-          size={12}
-          style={{
-            position: "absolute",
-            left: 8,
-            top: "50%",
-            transform: "translateY(-50%)",
-            color: "var(--text-muted)",
-            pointerEvents: "none",
-          }}
-        />
-        <input
-          type="text"
-          className="fluent-input"
-          value={filterBarText}
-          disabled={!onFilterSubmit}
-          placeholder={t(locale, "toolbar.filterPlaceholder")}
-          title={onFilterSubmit ? undefined : t(locale, "toolbar.filterHook")}
-          onChange={(e) => setFilterBarText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && onFilterSubmit) {
-              onFilterSubmit(filterBarText);
-            }
-          }}
-        />
+      <div className="relative flex items-center gap-1 flex-1" ref={advRef} style={{ minWidth: 150, maxWidth: 300 }}>
+        <div className="relative flex-1">
+          <Filter
+            size={12}
+            style={{
+              position: "absolute",
+              left: 8,
+              top: "50%",
+              transform: "translateY(-50%)",
+              color: filterActive ? "var(--status-warn)" : "var(--text-muted)",
+              pointerEvents: "none",
+            }}
+          />
+          <input
+            type="text"
+            className="fluent-input"
+            style={{
+              paddingRight: hasFilterInput && canFilter ? 24 : 8,
+              borderColor: filterActive ? "var(--status-warn)" : undefined,
+            }}
+            aria-label={t(locale, "toolbar.filterAria")}
+            value={filterBarText}
+            disabled={!canFilter}
+            placeholder={t(locale, "toolbar.filterPlaceholder")}
+            title={t(locale, "toolbar.filterHook")}
+            onChange={(e) => setFilterBarText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && canFilter) {
+                e.preventDefault();
+                submitLiveFilter();
+              }
+            }}
+          />
+          {hasFilterInput && canFilter && (
+            <button
+              type="button"
+              className="border-0 bg-transparent p-0 cursor-pointer flex items-center justify-center"
+              style={{
+                position: "absolute",
+                right: 6,
+                top: "50%",
+                transform: "translateY(-50%)",
+                color: "var(--text-muted)",
+              }}
+              aria-label={t(locale, "action.clearFilter")}
+              title={t(locale, "action.clearFilter")}
+              onClick={handleClearLiveFilter}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={
+            filterActive
+              ? "fluent-btn fluent-btn-icon fluent-btn-warn"
+              : "fluent-btn fluent-btn-icon"
+          }
+          disabled={!canFilter}
+          aria-label={t(locale, "toolbar.filterAdvanced")}
+          title={t(locale, "toolbar.filterAdvanced")}
+          aria-expanded={advOpen}
+          onClick={() => setAdvOpen((open) => !open)}
+        >
+          <SlidersHorizontal size={12} />
+        </button>
+
+        {advOpen && canFilter && (
+          <div
+            role="dialog"
+            aria-label={t(locale, "toolbar.filterAdvanced")}
+            className="fluent-popover"
+            style={{ left: "auto", right: 0, minWidth: 270, maxWidth: 320, padding: 10 }}
+          >
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={advMinSizeId}
+                  className="text-[10.5px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {t(locale, "search.minSizeLabel")}
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    id={advMinSizeId}
+                    type="number"
+                    min={0}
+                    className="fluent-input-plain"
+                    value={minSizeText}
+                    onChange={(e) => setMinSizeText(e.target.value)}
+                  />
+                  <select
+                    aria-label="Filter min size unit"
+                    className="fluent-select"
+                    style={{ height: 24 }}
+                    value={minSizeUnit}
+                    onChange={(e) => setMinSizeUnit(e.target.value as SizeUnitOption)}
+                  >
+                    <option value="kb">KB</option>
+                    <option value="mb">MB</option>
+                    <option value="gb">GB</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {t(locale, "search.typeLabel")}
+                </span>
+                <div className="fluent-segmented" style={{ height: 24 }}>
+                  {(
+                    [
+                      ["all", "search.typeAll"],
+                      ["files", "search.typeFiles"],
+                      ["folders", "search.typeFolders"],
+                    ] as const
+                  ).map(([val, key]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className="fluent-segmented-item flex-1"
+                      style={{ height: 18 }}
+                      data-active={kindFilter === val}
+                      onClick={() => setKindFilter(val)}
+                    >
+                      {t(locale, key)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={advRegexId}
+                  className="text-[10.5px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {t(locale, "search.regexLabel")}
+                </label>
+                <input
+                  id={advRegexId}
+                  type="text"
+                  className="fluent-input-plain"
+                  placeholder={t(locale, "search.regexPlaceholder")}
+                  value={regexText}
+                  onChange={(e) => setRegexText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitLiveFilter();
+                    }
+                  }}
+                />
+              </div>
+
+              <div
+                className="flex items-center justify-end gap-1.5 pt-2"
+                style={{ borderTop: "1px solid var(--border-subtle)" }}
+              >
+                <button type="button" className="fluent-btn" onClick={handleClearLiveFilter}>
+                  {t(locale, "action.clearFilter")}
+                </button>
+                <button
+                  type="button"
+                  className="fluent-btn fluent-btn-primary"
+                  onClick={submitLiveFilter}
+                >
+                  {t(locale, "toolbar.filterApply")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-1 ml-auto">

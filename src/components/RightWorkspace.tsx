@@ -16,8 +16,10 @@ import type { ViewTab } from "../types/api";
 import { AgeTab } from "./tabs/AgeTab";
 import { ChartsTab } from "./tabs/ChartsTab";
 import { DetailsTab } from "./tabs/DetailsTab";
+import { DevSweeperTab } from "./tabs/DevSweeperTab";
 import { ExtensionsTab } from "./tabs/ExtensionsTab";
 import { FileViewTab } from "./tabs/FileViewTab";
+import { SearchTab } from "./tabs/SearchTab";
 
 export interface RightWorkspaceProps {
   tabId: string;
@@ -40,9 +42,9 @@ const VIEW_TABS: ViewTabMeta[] = [
   { id: "extensions", labelKey: "tab.extensions", Icon: BarChart3 },
   { id: "age", labelKey: "tab.age", Icon: Clock },
   { id: "users", labelKey: "tab.users", Icon: Users, upcomingTask: "Task 11" },
-  { id: "search", labelKey: "tab.search", Icon: Search, upcomingTask: "Task 11" },
+  { id: "search", labelKey: "tab.search", Icon: Search },
   { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck, upcomingTask: "Task 12" },
-  { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles, upcomingTask: "Task 13" },
+  { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles },
   { id: "windowsBloat", labelKey: "tab.windowsBloat", Icon: HardDriveDownload, upcomingTask: "Task 14" },
 ];
 
@@ -110,6 +112,20 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
         />
       ) : activeView === "age" ? (
         <AgeTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "search" ? (
+        <SearchTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "devSweeper" ? (
+        <DevSweeperTab
           tabId={tabId}
           scanId={scanId}
           scopeNodeId={scopeNodeId}

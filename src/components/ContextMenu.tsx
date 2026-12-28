@@ -214,8 +214,15 @@ export function ContextMenu({
   );
 }
 
+export interface DeletePreviewTarget {
+  nodeId?: number | null;
+  path: string;
+  logicalSize: number;
+  allocatedSize: number;
+}
+
 export interface ConfirmDeleteModalProps {
-  targets: NodeRowDto[] | null;
+  targets: DeletePreviewTarget[] | null;
   busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -316,7 +323,11 @@ export function ConfirmDeleteModal({
             </div>
             <div className="fluent-modal-paths">
               {preview.map((item) => (
-                <div key={item.nodeId} className="truncate" title={item.path}>
+                <div
+                  key={item.nodeId != null ? `id-${item.nodeId}` : `path-${item.path}`}
+                  className="truncate"
+                  title={item.path}
+                >
                   {item.path}
                 </div>
               ))}
