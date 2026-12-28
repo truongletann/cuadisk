@@ -12,3 +12,15 @@ bitflags.workspace = true
 rayon.workspace = true
 regex.workspace = true
 globset.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+    "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
