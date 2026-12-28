@@ -1,16 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  BarChart3,
-  Clock,
-  FileText,
-  FolderOpen,
-  FolderTree,
-  HardDrive,
-  PieChart,
-  Search,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { FolderOpen, HardDrive, X } from "lucide-react";
+import { FolderTree } from "./components/FolderTree";
+import { RightWorkspace } from "./components/RightWorkspace";
 import { ScanTabs } from "./components/ScanTabs";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
@@ -33,17 +24,10 @@ import {
   startScan,
 } from "./lib/ipc";
 import { getActiveTab, useAppStore } from "./store/appStore";
-import type { ViewTab } from "./types/api";
 
-const VIEW_TABS: Array<{ id: ViewTab; labelKey: string; Icon: typeof FolderTree }> = [
-  { id: "details", labelKey: "tab.details", Icon: FolderTree },
-  { id: "fileView", labelKey: "tab.fileView", Icon: FileText },
-  { id: "charts", labelKey: "tab.charts", Icon: PieChart },
-  { id: "extensions", labelKey: "tab.extensions", Icon: BarChart3 },
-  { id: "age", labelKey: "tab.age", Icon: Clock },
-  { id: "search", labelKey: "tab.search", Icon: Search },
-  { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles },
-];
+const MIN_LEFT_PANE_PX = 220;
+const MAX_LEFT_PANE_PX = 760;
+const DEFAULT_LEFT_PANE_PX = 360;
 
 function capacityLevel(percentUsed: number): "ok" | "warn" | "danger" {
   if (percentUsed >= 90) return "danger";
@@ -56,15 +40,15 @@ export default function App() {
   const locale = useAppStore((s) => s.locale);
   const drives = useAppStore((s) => s.drives);
   const selectedTargets = useAppStore((s) => s.selectedTargets);
-  const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
-  const activeView = useAppStore((s) => s.activeView);
-  const setActiveView = useAppStore((s) => s.setActiveView);
   const toastError = useAppStore((s) => s.toastError);
   const setToastError = useAppStore((s) => s.setToastError);
   const activeTab = useAppStore(getActiveTab);
 
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
+  const [leftPaneWidth, setLeftPaneWidth] = useState(DEFAULT_LEFT_PANE_PX);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const opClearTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -221,7 +205,31 @@ export default function App() {
     }
   }, []);
 
-  const currentViewMeta = VIEW_TABS.find((tab) => tab.id === activeView) ?? VIEW_TABS[0];
+  const handleSplitterMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setDraggingSplit(true);
+      const startX = e.clientX;
+      const startWidth = leftPaneWidth;
+
+      const onMove = (moveEv: MouseEvent) => {
+        const containerWidth = splitContainerRef.current?.clientWidth ?? 1200;
+        const maxAllowed = Math.min(MAX_LEFT_PANE_PX, Math.max(MIN_LEFT_PANE_PX, Math.floor(containerWidth * 0.65)));
+        const next = Math.max(MIN_LEFT_PANE_PX, Math.min(maxAllowed, startWidth + (moveEv.clientX - startX)));
+        setLeftPaneWidth(next);
+      };
+
+      const onUp = () => {
+        setDraggingSplit(false);
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [leftPaneWidth],
+  );
 
   return (
     <div className="fluent-shell">
@@ -482,48 +490,43 @@ export default function App() {
             )}
           </div>
         ) : (
-          <div className="flex flex-1 flex-col min-h-0">
+          <div ref={splitContainerRef} className="fluent-split">
             <h1 className="sr-only">cuadisk</h1>
-            <div className="fluent-viewbar" role="tablist" aria-label="Analysis views">
-              {VIEW_TABS.map(({ id, labelKey, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeView === id}
-                  className="fluent-viewtab"
-                  data-active={activeView === id}
-                  onClick={() => setActiveView(id)}
-                >
-                  <Icon size={12} />
-                  {t(locale, labelKey)}
-                </button>
-              ))}
+            <div className="fluent-split-left" style={{ width: leftPaneWidth }}>
+              <FolderTree
+                key={activeTab.scanId}
+                tabId={activeTab.id}
+                scanId={activeTab.scanId}
+                rootId={activeTab.summary?.rootId ?? 0}
+                rootLabel={activeTab.rootPath || activeTab.label}
+              />
             </div>
 
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6">
-              <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
-                {t(locale, "scan.scopeRoot")}: {activeTab.rootPath}
-              </div>
-              <div className="num text-xs" style={{ color: "var(--text-secondary)" }}>
-                {formatBytes(
-                  activeTab.summary
-                    ? sizeMode === "allocated"
-                      ? activeTab.summary.totalAllocatedBytes
-                      : activeTab.summary.totalLogicalBytes
-                    : 0,
-                  unit,
-                )}{" "}
-                · {t(locale, "status.files", { count: formatCount(activeTab.summary?.totalFiles ?? 0) })}{" "}
-                ·{" "}
-                {t(locale, "status.folders", {
-                  count: formatCount(activeTab.summary?.totalFolders ?? 0),
-                })}
-              </div>
-              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {t(locale, "scan.readyPlaceholder", { view: t(locale, currentViewMeta.labelKey) })}
-              </div>
-            </div>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize folder tree"
+              tabIndex={0}
+              className="fluent-splitter"
+              data-dragging={draggingSplit}
+              onMouseDown={handleSplitterMouseDown}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  setLeftPaneWidth((w) => Math.max(MIN_LEFT_PANE_PX, w - 20));
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  setLeftPaneWidth((w) => Math.min(MAX_LEFT_PANE_PX, w + 20));
+                }
+              }}
+            />
+
+            <RightWorkspace
+              tabId={activeTab.id}
+              scanId={activeTab.scanId}
+              scopeNodeId={activeTab.activeScopeId}
+              rootId={activeTab.summary?.rootId ?? 0}
+            />
           </div>
         )}
       </main>

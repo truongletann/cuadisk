@@ -33,6 +33,7 @@ export interface ScanTabState {
   selectedNodeIds: number[];
   selectedBytes: number;
   elapsedMs: number;
+  dataVersion: number;
 }
 
 export interface AppStoreState {
@@ -75,6 +76,7 @@ export interface AppStoreState {
   setSelection: (tabId: string, nodeIds: number[], totalBytes: number) => void;
   setTabSummary: (tabId: string, summary: ScanSummaryDto) => void;
   setTabFilter: (tabId: string, filter: FilterSpec | null) => void;
+  bumpDataVersion: (tabId: string) => void;
   setActiveOp: (op: OpsProgressEvent | null) => void;
 }
 
@@ -187,6 +189,7 @@ function createActions(): Omit<
         selectedNodeIds: [],
         selectedBytes: 0,
         elapsedMs: 0,
+        dataVersion: 0,
       };
 
       if (pending?.progress) {
@@ -283,6 +286,7 @@ function createActions(): Omit<
                 errorMessage: null,
                 summary,
                 elapsedMs: summary.elapsedMs,
+                dataVersion: tab.dataVersion + 1,
               }
             : tab,
         ),
@@ -362,6 +366,7 @@ function createActions(): Omit<
                 mode: summary.mode,
                 summary,
                 elapsedMs: summary.elapsedMs,
+                dataVersion: tab.dataVersion + 1,
               }
             : tab,
         ),
@@ -371,6 +376,13 @@ function createActions(): Omit<
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.id === tabId ? { ...tab, activeFilter } : tab,
+        ),
+      })),
+
+    bumpDataVersion: (tabId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, dataVersion: tab.dataVersion + 1 } : tab,
         ),
       })),
 

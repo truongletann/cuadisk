@@ -1,0 +1,113 @@
+import {
+  BarChart3,
+  Clock,
+  CopyCheck,
+  FileText,
+  FolderTree,
+  HardDriveDownload,
+  PieChart,
+  Search,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { t } from "../lib/i18n";
+import { useAppStore } from "../store/appStore";
+import type { ViewTab } from "../types/api";
+import { DetailsTab } from "./tabs/DetailsTab";
+import { FileViewTab } from "./tabs/FileViewTab";
+
+export interface RightWorkspaceProps {
+  tabId: string;
+  scanId: string;
+  scopeNodeId: number;
+  rootId: number;
+}
+
+interface ViewTabMeta {
+  id: ViewTab;
+  labelKey: string;
+  Icon: typeof FolderTree;
+  upcomingTask?: string;
+}
+
+const VIEW_TABS: ViewTabMeta[] = [
+  { id: "details", labelKey: "tab.details", Icon: FolderTree },
+  { id: "fileView", labelKey: "tab.fileView", Icon: FileText },
+  { id: "charts", labelKey: "tab.charts", Icon: PieChart, upcomingTask: "Task 10" },
+  { id: "extensions", labelKey: "tab.extensions", Icon: BarChart3, upcomingTask: "Task 10" },
+  { id: "age", labelKey: "tab.age", Icon: Clock, upcomingTask: "Task 10" },
+  { id: "users", labelKey: "tab.users", Icon: Users, upcomingTask: "Task 11" },
+  { id: "search", labelKey: "tab.search", Icon: Search, upcomingTask: "Task 11" },
+  { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck, upcomingTask: "Task 12" },
+  { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles, upcomingTask: "Task 13" },
+  { id: "windowsBloat", labelKey: "tab.windowsBloat", Icon: HardDriveDownload, upcomingTask: "Task 14" },
+];
+
+export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWorkspaceProps) {
+  const locale = useAppStore((s) => s.locale);
+  const activeView = useAppStore((s) => s.activeView);
+  const setActiveView = useAppStore((s) => s.setActiveView);
+  const rootPath = useAppStore(
+    (s) => s.tabs.find((tab) => tab.id === tabId)?.rootPath ?? "",
+  );
+
+  const currentMeta = VIEW_TABS.find((tab) => tab.id === activeView) ?? VIEW_TABS[0];
+
+  return (
+    <section className="fluent-split-right">
+      <div
+        className="fluent-viewbar"
+        role="tablist"
+        aria-label="Analysis views"
+        style={{ overflowX: "auto" }}
+      >
+        {VIEW_TABS.map(({ id, labelKey, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeView === id}
+            className="fluent-viewtab"
+            data-active={activeView === id}
+            onClick={() => setActiveView(id)}
+          >
+            <Icon size={12} />
+            {t(locale, labelKey)}
+          </button>
+        ))}
+      </div>
+
+      {activeView === "details" ? (
+        <DetailsTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "fileView" ? (
+        <FileViewTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6">
+          <currentMeta.Icon size={24} style={{ color: "var(--accent-text)", opacity: 0.75 }} />
+          <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+            {t(locale, currentMeta.labelKey)}
+          </div>
+          <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            {t(locale, "scan.scopeRoot")}: {rootPath}
+          </div>
+          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {t(locale, "placeholder.upcoming", {
+              view: t(locale, currentMeta.labelKey),
+              task: currentMeta.upcomingTask ?? "upcoming task",
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

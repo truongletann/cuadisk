@@ -10,8 +10,11 @@ export type ViewTab =
   | "charts"
   | "extensions"
   | "age"
+  | "users"
   | "search"
-  | "devSweeper";
+  | "duplicates"
+  | "devSweeper"
+  | "windowsBloat";
 
 export type SortColumn =
   | "name"

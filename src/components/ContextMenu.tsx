@@ -1,0 +1,533 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
+import {
+  AlertTriangle,
+  Copy,
+  FolderOpen,
+  Info,
+  RefreshCw,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { formatBytes, formatCount } from "../lib/format";
+import { t } from "../lib/i18n";
+import {
+  deleteNodes,
+  openExplorer,
+  openTerminal,
+  rescanBranch,
+  showProperties,
+} from "../lib/ipc";
+import { useAppStore } from "../store/appStore";
+import type { DeleteMode, NodeRowDto } from "../types/api";
+import { activeRowBytes, getParentDir } from "./gridHelpers";
+
+export interface ContextMenuState {
+  x: number;
+  y: number;
+  primary: NodeRowDto;
+  targets: NodeRowDto[];
+}
+
+export interface ContextMenuProps {
+  menu: ContextMenuState | null;
+  rootId: number;
+  onClose: () => void;
+  onOpenExplorer: (target: NodeRowDto) => void;
+  onOpenTerminal: (target: NodeRowDto) => void;
+  onCopyPath: (targets: NodeRowDto[]) => void;
+  onShowProperties: (target: NodeRowDto) => void;
+  onRescanFolder: (target: NodeRowDto) => void;
+  onRecycleBin: (targets: NodeRowDto[]) => void;
+  onDeletePermanent: (targets: NodeRowDto[]) => void;
+}
+
+export function ContextMenu({
+  menu,
+  rootId,
+  onClose,
+  onOpenExplorer,
+  onOpenTerminal,
+  onCopyPath,
+  onShowProperties,
+  onRescanFolder,
+  onRecycleBin,
+  onDeletePermanent,
+}: ContextMenuProps) {
+  const locale = useAppStore((s) => s.locale);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const el = menuRef.current;
+    const width = el?.offsetWidth || 230;
+    const height = el?.offsetHeight || 220;
+    const maxX = Math.max(4, window.innerWidth - width - 6);
+    const maxY = Math.max(4, window.innerHeight - height - 6);
+    setPos({
+      left: Math.min(Math.max(4, menu.x), maxX),
+      top: Math.min(Math.max(4, menu.y), maxY),
+    });
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    const onScroll = () => onClose();
+
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [menu, onClose]);
+
+  if (!menu) {
+    return null;
+  }
+
+  const deletable = menu.targets.filter((item) => item.nodeId !== rootId);
+  const deleteDisabled = deletable.length === 0;
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      className="fluent-context-menu"
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        onClick={() => {
+          onOpenExplorer(menu.primary);
+          onClose();
+        }}
+      >
+        <FolderOpen size={13} />
+        <span>{t(locale, "ctx.openExplorer")}</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        onClick={() => {
+          onOpenTerminal(menu.primary);
+          onClose();
+        }}
+      >
+        <Terminal size={13} />
+        <span>{t(locale, "ctx.openTerminal")}</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        onClick={() => {
+          onCopyPath(menu.targets);
+          onClose();
+        }}
+      >
+        <Copy size={13} />
+        <span>{t(locale, "ctx.copyPath")}</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        onClick={() => {
+          onShowProperties(menu.primary);
+          onClose();
+        }}
+      >
+        <Info size={13} />
+        <span>{t(locale, "ctx.properties")}</span>
+      </button>
+
+      <div className="fluent-menu-sep" role="separator" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        onClick={() => {
+          onRescanFolder(menu.primary);
+          onClose();
+        }}
+      >
+        <RefreshCw size={13} />
+        <span>{t(locale, "ctx.rescanFolder")}</span>
+      </button>
+
+      <div className="fluent-menu-sep" role="separator" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item"
+        disabled={deleteDisabled}
+        onClick={() => {
+          onRecycleBin(deletable);
+          onClose();
+        }}
+      >
+        <Trash2 size={13} />
+        <span>{t(locale, "ctx.recycleBin")}</span>
+        <span className="fluent-menu-shortcut">Del</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="fluent-menu-item fluent-menu-item-danger"
+        disabled={deleteDisabled}
+        onClick={() => {
+          onDeletePermanent(deletable);
+          onClose();
+        }}
+      >
+        <Trash2 size={13} />
+        <span>{t(locale, "ctx.deletePermanent")}</span>
+        <span className="fluent-menu-shortcut">Shift+Del</span>
+      </button>
+    </div>
+  );
+}
+
+export interface ConfirmDeleteModalProps {
+  targets: NodeRowDto[] | null;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+const MAX_PREVIEW_PATHS = 8;
+
+export function ConfirmDeleteModal({
+  targets,
+  busy = false,
+  onCancel,
+  onConfirm,
+}: ConfirmDeleteModalProps) {
+  const locale = useAppStore((s) => s.locale);
+  const sizeMode = useAppStore((s) => s.sizeMode);
+  const unit = useAppStore((s) => s.unit);
+  const titleId = useId();
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!targets || targets.length === 0) return;
+    cancelRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [targets, busy, onCancel]);
+
+  if (!targets || targets.length === 0) {
+    return null;
+  }
+
+  const totalBytes = targets.reduce((sum, item) => sum + activeRowBytes(item, sizeMode), 0);
+  const preview = targets.slice(0, MAX_PREVIEW_PATHS);
+  const remaining = Math.max(0, targets.length - preview.length);
+
+  return (
+    <div
+      className="fluent-modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) {
+          onCancel();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="fluent-modal"
+      >
+        <div
+          className="flex items-center gap-2 px-4 py-3"
+          style={{ borderBottom: "1px solid var(--border-subtle)" }}
+        >
+          <AlertTriangle size={16} style={{ color: "var(--status-danger)", flexShrink: 0 }} />
+          <h2 id={titleId} className="m-0 text-sm font-semibold">
+            {t(locale, "delete.confirmTitle")}
+          </h2>
+        </div>
+
+        <div className="flex flex-col gap-3 px-4 py-3">
+          <p className="m-0 text-xs" style={{ color: "var(--text-secondary)" }}>
+            {t(locale, "delete.confirmBody")}
+          </p>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div
+              className="rounded px-2.5 py-1.5"
+              style={{ background: "var(--bg-input)", border: "1px solid var(--border-subtle)" }}
+            >
+              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                {t(locale, "delete.itemCount")}
+              </div>
+              <div className="num text-xs font-semibold" style={{ textAlign: "left" }}>
+                {formatCount(targets.length)}
+              </div>
+            </div>
+            <div
+              className="rounded px-2.5 py-1.5"
+              style={{ background: "var(--bg-input)", border: "1px solid var(--border-subtle)" }}
+            >
+              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                {t(locale, "delete.totalSize")}
+              </div>
+              <div className="num text-xs font-semibold" style={{ textAlign: "left" }}>
+                {formatBytes(totalBytes, unit)}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+              {t(locale, "delete.pathPreview")}
+            </div>
+            <div className="fluent-modal-paths">
+              {preview.map((item) => (
+                <div key={item.nodeId} className="truncate" title={item.path}>
+                  {item.path}
+                </div>
+              ))}
+              {remaining > 0 && (
+                <div className="mt-1" style={{ color: "var(--text-muted)" }}>
+                  {t(locale, "delete.moreItems", { count: formatCount(remaining) })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="flex items-center justify-end gap-2 px-4 py-2.5"
+          style={{
+            background: "var(--bg-surface-alt)",
+            borderTop: "1px solid var(--border-subtle)",
+          }}
+        >
+          <button
+            ref={cancelRef}
+            type="button"
+            className="fluent-btn"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            {t(locale, "delete.cancel")}
+          </button>
+          <button
+            type="button"
+            className="fluent-btn fluent-btn-danger"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            <Trash2 size={12} />
+            {busy ? t(locale, "delete.deleting") : t(locale, "delete.confirmButton")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export interface UseNodeOperationsOptions {
+  tabId: string;
+  scanId: string;
+  rootId: number;
+  onAfterDelete?: (tombstonedNodeIds: number[]) => void;
+}
+
+export function useNodeOperations({
+  tabId,
+  scanId,
+  rootId,
+  onAfterDelete,
+}: UseNodeOperationsOptions) {
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<NodeRowDto[] | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const openContextMenu = useCallback(
+    (event: ReactMouseEvent, primary: NodeRowDto, targets: NodeRowDto[]) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        primary,
+        targets: targets.length > 0 ? targets : [primary],
+      });
+    },
+    [],
+  );
+
+  const runDelete = useCallback(
+    async (targets: NodeRowDto[], mode: DeleteMode) => {
+      const store = useAppStore.getState();
+      const filtered = targets.filter((item) => item.nodeId !== rootId);
+      if (filtered.length === 0) {
+        store.setToastError(t(store.locale, "delete.skippedRoot"));
+        return;
+      }
+
+      setIsDeleting(true);
+      try {
+        const result = await deleteNodes({
+          scanId,
+          nodeIds: filtered.map((item) => item.nodeId),
+          mode,
+        });
+
+        const latest = useAppStore.getState();
+        latest.setTabSummary(tabId, result.summary);
+        latest.setSelection(tabId, [], 0);
+
+        const activeTab = latest.tabs.find((tab) => tab.id === tabId);
+        if (activeTab && result.tombstonedNodeIds.includes(activeTab.activeScopeId)) {
+          latest.setScope(tabId, result.summary.rootId);
+        }
+
+        if (result.report.errors.length > 0) {
+          const [firstPath, firstErr] = result.report.errors[0];
+          latest.setToastError(
+            t(latest.locale, "delete.partialError", {
+              count: result.report.errors.length,
+              first: `${firstPath}: ${firstErr}`,
+            }),
+          );
+        }
+
+        onAfterDelete?.(result.tombstonedNodeIds);
+      } catch (err) {
+        useAppStore.getState().setToastError(String(err));
+      } finally {
+        setIsDeleting(false);
+        setPendingDelete(null);
+        useAppStore.getState().setActiveOp(null);
+      }
+    },
+    [onAfterDelete, rootId, scanId, tabId],
+  );
+
+  const requestRecycleBin = useCallback(
+    (targets: NodeRowDto[]) => {
+      void runDelete(targets, "recycleBin");
+    },
+    [runDelete],
+  );
+
+  const requestPermanentDelete = useCallback(
+    (targets: NodeRowDto[]) => {
+      const filtered = targets.filter((item) => item.nodeId !== rootId);
+      if (filtered.length === 0) {
+        const store = useAppStore.getState();
+        store.setToastError(t(store.locale, "delete.skippedRoot"));
+        return;
+      }
+      setPendingDelete(filtered);
+    },
+    [rootId],
+  );
+
+  const cancelPermanentDelete = useCallback(() => {
+    if (!isDeleting) {
+      setPendingDelete(null);
+    }
+  }, [isDeleting]);
+
+  const confirmPermanentDelete = useCallback(() => {
+    if (!pendingDelete || pendingDelete.length === 0) return;
+    void runDelete(pendingDelete, "permanent");
+  }, [pendingDelete, runDelete]);
+
+  const handleOpenExplorer = useCallback((target: NodeRowDto) => {
+    openExplorer(target.path).catch((err) => {
+      useAppStore.getState().setToastError(String(err));
+    });
+  }, []);
+
+  const handleOpenTerminal = useCallback((target: NodeRowDto) => {
+    const dirPath = target.isDir ? target.path : getParentDir(target.path);
+    openTerminal(dirPath).catch((err) => {
+      useAppStore.getState().setToastError(String(err));
+    });
+  }, []);
+
+  const handleCopyPath = useCallback((targets: NodeRowDto[]) => {
+    const text = targets.map((item) => item.path).join("\r\n");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).catch((err) => {
+        useAppStore.getState().setToastError(String(err));
+      });
+    }
+  }, []);
+
+  const handleShowProperties = useCallback((target: NodeRowDto) => {
+    showProperties(target.path).catch((err) => {
+      useAppStore.getState().setToastError(String(err));
+    });
+  }, []);
+
+  const handleRescanFolder = useCallback(
+    (target: NodeRowDto) => {
+      const dirNodeId = target.isDir ? target.nodeId : target.parentId;
+      rescanBranch(scanId, dirNodeId)
+        .then((summary) => {
+          useAppStore.getState().setTabSummary(tabId, summary);
+        })
+        .catch((err) => {
+          useAppStore.getState().setToastError(String(err));
+        });
+    },
+    [scanId, tabId],
+  );
+
+  return {
+    contextMenu,
+    openContextMenu,
+    closeContextMenu,
+    pendingDelete,
+    isDeleting,
+    requestRecycleBin,
+    requestPermanentDelete,
+    cancelPermanentDelete,
+    confirmPermanentDelete,
+    handleOpenExplorer,
+    handleOpenTerminal,
+    handleCopyPath,
+    handleShowProperties,
+    handleRescanFolder,
+  };
+}
