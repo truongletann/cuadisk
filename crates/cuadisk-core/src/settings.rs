@@ -66,10 +66,11 @@ pub fn load_settings(path: &Path) -> CoreResult<AppSettings> {
         return Ok(AppSettings::default());
     }
     let raw = std::fs::read_to_string(&ext_path)?;
-    if raw.trim().is_empty() {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
         return Ok(AppSettings::default());
     }
-    serde_json::from_str(&raw)
+    serde_json::from_str(trimmed)
         .map_err(|err| CoreError::InvalidInput(format!("invalid settings JSON: {err}")))
 }
 
@@ -116,6 +117,12 @@ mod tests {
         assert!(defaults.extension_groups.is_empty());
         assert!(!defaults.explorer_menu_enabled);
         assert!(!defaults.snapshot_include_all_files);
+
+        // Also tolerate UTF-8 BOM written by Windows Notepad / PowerShell 5.1.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "\u{feff}{\"language\":\"en\",\"theme\":\"light\"}").unwrap();
+        let bom_loaded = load_settings(&path).unwrap();
+        assert_eq!(bom_loaded.theme, "light");
 
         let mut custom = AppSettings {
             language: "en".into(),
