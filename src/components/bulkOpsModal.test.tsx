@@ -10,6 +10,7 @@ vi.mock("../lib/ipc", () => ({
   moveNodes: vi.fn(),
   copyNodes: vi.fn(),
   zipNodes: vi.fn(),
+  cancelOp: vi.fn(),
   searchNodes: vi.fn(),
   startDuplicateScan: vi.fn(),
   cancelDuplicateScan: vi.fn(),
@@ -117,6 +118,7 @@ describe("Task 13: BulkOpsModal", () => {
         destZip: "D:\\Backups\\archive.zip",
         structure: { preserveRelative: "D:\\Workspace" },
         deleteOriginalsAfterVerify: false,
+        opId: expect.any(String),
       });
     });
     expect(onClose).toHaveBeenCalled();
@@ -163,6 +165,7 @@ describe("Task 13: BulkOpsModal", () => {
         destDir: "E:\\Archive",
         structure: "flatten",
         conflict: "skip",
+        opId: expect.any(String),
       });
     });
     expect(onComplete).toHaveBeenCalledWith(res);
@@ -296,5 +299,55 @@ describe("Task 13: BulkOpsModal", () => {
         }) as HTMLInputElement
       ).checked,
     ).toBe(true);
+  });
+
+  it("keeps Cancel enabled while busy and invokes cancelOp with the active opId", async () => {
+    let resolveMove!: (value: BulkOpResult) => void;
+    const pending = new Promise<BulkOpResult>((resolve) => {
+      resolveMove = resolve;
+    });
+    vi.mocked(ipc.moveNodes).mockReturnValue(pending);
+    vi.mocked(ipc.cancelOp).mockResolvedValue(true);
+
+    const onClose = vi.fn();
+    render(
+      <BulkOpsModal
+        mode="move"
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        rootPath={SUMMARY.rootPath}
+        targets={[TARGET_1]}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/destination folder/i), {
+      target: { value: "E:\\Archive" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^move$/i }));
+
+    await waitFor(() => {
+      expect(ipc.moveNodes).toHaveBeenCalledTimes(1);
+    });
+    const sentOpId = vi.mocked(ipc.moveNodes).mock.calls[0][0].opId;
+    expect(typeof sentOpId).toBe("string");
+
+    const cancelBtn = screen.getByRole("button", { name: /cancel/i });
+    expect(cancelBtn).not.toBeDisabled();
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(ipc.cancelOp).toHaveBeenCalledWith(sentOpId);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveMove({
+      report: { succeeded: 0, freedBytes: 0, bytesProcessed: 0, errors: [] },
+      tombstonedNodeIds: [],
+      summary: SUMMARY,
+    });
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalled();
+    });
   });
 });

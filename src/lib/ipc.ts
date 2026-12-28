@@ -284,6 +284,7 @@ export function deleteNodes(params: {
   nodeIds: number[];
   extraPaths?: string[];
   mode: DeleteMode;
+  opId?: string;
 }): Promise<DeleteNodesResult> {
   return invoke<DeleteNodesResult>("delete_nodes", params);
 }
@@ -294,6 +295,7 @@ export function moveNodes(params: {
   destDir: string;
   structure: StructureMode;
   conflict: ConflictPolicy;
+  opId?: string;
 }): Promise<BulkOpResult> {
   return invoke<BulkOpResult>("move_nodes", params);
 }
@@ -304,6 +306,7 @@ export function copyNodes(params: {
   destDir: string;
   structure: StructureMode;
   conflict: ConflictPolicy;
+  opId?: string;
 }): Promise<BulkOpResult> {
   return invoke<BulkOpResult>("copy_nodes", params);
 }
@@ -314,8 +317,13 @@ export function zipNodes(params: {
   destZip: string;
   structure: StructureMode;
   deleteOriginalsAfterVerify: boolean;
+  opId?: string;
 }): Promise<BulkOpResult> {
   return invoke<BulkOpResult>("zip_nodes", params);
+}
+
+export function cancelOp(opId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_op", { opId });
 }
 
 export function openExplorer(path: string): Promise<void> {

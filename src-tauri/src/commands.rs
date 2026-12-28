@@ -7,16 +7,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cuadisk_core::{
     bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
     compare_stores, compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
-    deduplicate_hardlink_detailed, delete_paths, export_scan, find_dev_artifacts,
+    deduplicate_hardlink_detailed, delete_paths, export_scan,
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
     import_wiztree_csv, inspect_bloat_from_cache, inspect_windows_bloat,
     is_explorer_context_menu_enabled, is_portable_mode, list_drives, load_settings, load_snapshot,
-    open_in_explorer, open_terminal_at, prepare_snapshot, resolve_settings_path, save_settings,
-    scan_owners_from_candidates, scan_targets, search_nodes_with_preset,
-    set_explorer_context_menu as core_set_explorer_context_menu, show_properties_dialog,
-    smart_select, snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, AppSettings,
+    measure_off_store_global_caches, open_in_explorer, open_terminal_at, prepare_snapshot,
+    resolve_settings_path, save_settings, scan_owners_from_candidates, scan_targets,
+    search_nodes_with_preset, set_explorer_context_menu as core_set_explorer_context_menu,
+    show_properties_dialog, smart_select, snapshot_bloat_from_store,
+    snapshot_dev_sweeper_from_store, strip_extended_prefix, write_prepared_snapshot, AgeBucketDto, AppSettings,
     BatchOpReport, BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField,
     DeleteMode, DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto,
     FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult,
@@ -44,6 +45,7 @@ pub struct AppState {
     active_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
     active_dup_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
     active_owner_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
+    active_ops: Mutex<HashMap<String, Arc<ScanCancelToken>>>,
     initial_targets: Mutex<Vec<String>>,
     settings_path: PathBuf,
     portable_mode: bool,
@@ -79,6 +81,7 @@ impl AppState {
             active_scans: RwLock::new(HashMap::new()),
             active_dup_scans: RwLock::new(HashMap::new()),
             active_owner_scans: RwLock::new(HashMap::new()),
+            active_ops: Mutex::new(HashMap::new()),
             initial_targets: Mutex::new(cleaned_targets),
             settings_path,
             portable_mode,
@@ -206,6 +209,31 @@ impl AppState {
         }
     }
 
+    fn register_active_op(&self, op_id: String, token: Arc<ScanCancelToken>) {
+        if let Some(prev) = lock_unpoison(&self.active_ops).insert(op_id, token) {
+            prev.cancel();
+        }
+    }
+
+    fn clear_active_op_if_same(&self, op_id: &str, token: &Arc<ScanCancelToken>) {
+        let mut active = lock_unpoison(&self.active_ops);
+        let matches = active
+            .get(op_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, token));
+        if matches {
+            active.remove(op_id);
+        }
+    }
+
+    fn cancel_op_token(&self, op_id: &str) -> bool {
+        if let Some(token) = lock_unpoison(&self.active_ops).get(op_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close_scan_entry(&self, scan_id: &str) -> bool {
         let cancelled = if let Some(token) = write_unpoison(&self.active_scans).remove(scan_id) {
             token.cancel();
@@ -238,6 +266,29 @@ fn read_unpoison<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 
 fn write_unpoison<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock_unpoison<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn resolve_op_id(state: &AppState, op_id: Option<String>) -> String {
+    op_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| state.alloc_op_id())
+}
+
+struct ActiveOpGuard<'a> {
+    state: &'a AppState,
+    op_id: String,
+    token: Arc<ScanCancelToken>,
+}
+
+impl Drop for ActiveOpGuard<'_> {
+    fn drop(&mut self) {
+        self.state.clear_active_op_if_same(&self.op_id, &self.token);
+    }
 }
 
 struct ActiveScanGuard<'a> {
@@ -462,14 +513,7 @@ fn current_epoch_secs() -> i64 {
 
 fn normalize_path_key(raw: &str) -> String {
     let trimmed = raw.trim();
-    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        trimmed.to_owned()
-    };
-    let slashes = stripped.replace('/', "\\");
+    let slashes = strip_extended_prefix(trimmed).replace('/', "\\");
     let is_drive_root = slashes.len() == 3
         && slashes.as_bytes()[0].is_ascii_alphabetic()
         && slashes.as_bytes()[1] == b':'
@@ -567,7 +611,7 @@ fn has_failed_error_for_key(key: &str, failed_keys: &[String]) -> bool {
 
 fn path_is_absent(path: &str) -> bool {
     matches!(
-        std::fs::symlink_metadata(path),
+        std::fs::symlink_metadata(cuadisk_core::to_extended_path(Path::new(path))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound
     )
 }
@@ -1617,15 +1661,19 @@ pub async fn get_dev_sweeper_items(
     let entry = state.get_scan(&scan_id)?;
     let stale_days = stale_days.unwrap_or(30);
     let include_global = include_global_caches.unwrap_or(true);
+    let now_secs = current_epoch_secs();
     tauri::async_runtime::spawn_blocking(move || {
-        let store = read_unpoison(&entry.store);
-        Ok(find_dev_artifacts(
-            &store,
-            NodeId(scope_node_id),
-            current_epoch_secs(),
-            stale_days,
-            include_global,
-        ))
+        let snapshot = {
+            let store = read_unpoison(&entry.store);
+            snapshot_dev_sweeper_from_store(
+                &store,
+                NodeId(scope_node_id),
+                now_secs,
+                stale_days,
+                include_global,
+            )
+        };
+        Ok(measure_off_store_global_caches(snapshot, now_secs))
     })
     .await
     .map_err(|e| CoreError::Other(format!("dev sweeper task failed: {e}")))?
@@ -1639,6 +1687,7 @@ pub async fn delete_nodes(
     node_ids: Vec<u32>,
     extra_paths: Option<Vec<String>>,
     mode: DeleteMode,
+    op_id: Option<String>,
 ) -> CoreResult<DeleteNodesResult> {
     let entry = state.get_scan(&scan_id)?;
     if entry.is_snapshot {
@@ -1662,13 +1711,20 @@ pub async fn delete_nodes(
         });
     }
 
-    let op_id = state.alloc_op_id();
-    let cancel = ScanCancelToken::new();
+    let op_id = resolve_op_id(&state, op_id);
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_op(op_id.clone(), Arc::clone(&cancel));
+    let _op_guard = ActiveOpGuard {
+        state: &state,
+        op_id: op_id.clone(),
+        token: Arc::clone(&cancel),
+    };
     let total = plan.paths.len();
     let paths_for_worker = plan.paths.clone();
-    let cancel_for_worker = cancel.clone();
+    let cancel_for_worker = Arc::clone(&cancel);
     let worker_app = app.clone();
     let worker_scan_id = scan_id.clone();
+    let worker_op_id = op_id.clone();
 
     let report = tauri::async_runtime::spawn_blocking(move || {
         let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
@@ -1684,7 +1740,7 @@ pub async fn delete_nodes(
                     let _ = worker_app.emit(
                         "ops:progress",
                         OpsProgressEvent {
-                            op_id: op_id.clone(),
+                            op_id: worker_op_id.clone(),
                             operation: "delete".into(),
                             scan_id: worker_scan_id.clone(),
                             processed,
@@ -1724,6 +1780,7 @@ async fn run_bulk_transfer_cmd(
     is_move: bool,
     structure: StructureMode,
     conflict: ConflictPolicy,
+    op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
     if entry.is_snapshot && is_move {
@@ -1746,12 +1803,18 @@ async fn run_bulk_transfer_cmd(
         });
     }
 
-    let op_id = state.alloc_op_id();
+    let op_id = resolve_op_id(&state, op_id);
     let op_name = if is_move { "move" } else { "copy" };
-    let cancel = ScanCancelToken::new();
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_op(op_id.clone(), Arc::clone(&cancel));
+    let _op_guard = ActiveOpGuard {
+        state: &state,
+        op_id: op_id.clone(),
+        token: Arc::clone(&cancel),
+    };
     let total = plan.paths.len();
     let paths_for_worker = plan.paths.clone();
-    let cancel_for_worker = cancel.clone();
+    let cancel_for_worker = Arc::clone(&cancel);
     let worker_app = app.clone();
     let worker_scan_id = scan_id.clone();
     let worker_op_id = op_id.clone();
@@ -1822,6 +1885,7 @@ async fn run_bulk_transfer_cmd(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn move_nodes(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1830,11 +1894,16 @@ pub async fn move_nodes(
     dest_dir: String,
     structure: StructureMode,
     conflict: ConflictPolicy,
+    op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
-    run_bulk_transfer_cmd(app, state, scan_id, node_ids, dest_dir, true, structure, conflict).await
+    run_bulk_transfer_cmd(
+        app, state, scan_id, node_ids, dest_dir, true, structure, conflict, op_id,
+    )
+    .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn copy_nodes(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1843,11 +1912,16 @@ pub async fn copy_nodes(
     dest_dir: String,
     structure: StructureMode,
     conflict: ConflictPolicy,
+    op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
-    run_bulk_transfer_cmd(app, state, scan_id, node_ids, dest_dir, false, structure, conflict).await
+    run_bulk_transfer_cmd(
+        app, state, scan_id, node_ids, dest_dir, false, structure, conflict, op_id,
+    )
+    .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn zip_nodes(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1856,6 +1930,7 @@ pub async fn zip_nodes(
     dest_zip: String,
     structure: StructureMode,
     delete_originals_after_verify: bool,
+    op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
     if entry.is_snapshot && delete_originals_after_verify {
@@ -1878,11 +1953,17 @@ pub async fn zip_nodes(
         });
     }
 
-    let op_id = state.alloc_op_id();
-    let cancel = ScanCancelToken::new();
+    let op_id = resolve_op_id(&state, op_id);
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_op(op_id.clone(), Arc::clone(&cancel));
+    let _op_guard = ActiveOpGuard {
+        state: &state,
+        op_id: op_id.clone(),
+        token: Arc::clone(&cancel),
+    };
     let total = plan.paths.len();
     let paths_for_worker = plan.paths.clone();
-    let cancel_for_worker = cancel.clone();
+    let cancel_for_worker = Arc::clone(&cancel);
     let worker_app = app.clone();
     let worker_scan_id = scan_id.clone();
     let worker_op_id = op_id.clone();
@@ -1949,6 +2030,11 @@ pub async fn zip_nodes(
         tombstoned_node_ids,
         summary,
     })
+}
+
+#[tauri::command]
+pub fn cancel_op(state: State<'_, AppState>, op_id: String) -> bool {
+    state.cancel_op_token(&op_id)
 }
 
 #[tauri::command]
@@ -3166,5 +3252,95 @@ mod tests {
             formatted,
             r#"--elevated-relaunch C:\ "D:\My Projects\App\\""#
         );
+    }
+
+    #[test]
+    fn dev_sweeper_snapshot_releases_store_lock_before_disk_checks() {
+        let mut store = ScanStore::new(r"D:\Projects", ScanMode::Win32);
+        let root = store.root_id();
+        let proj = store.add_node(root, "app", NodeFlags::DIR, 0, 0, 100, 100, 100, 1);
+        store.add_node(proj, "package.json", NodeFlags::empty(), 128, 4096, 100, 100, 100, 2);
+        let nm = store.add_node(proj, "node_modules", NodeFlags::DIR, 0, 0, 100, 100, 100, 3);
+        store.add_node(nm, "a.js", NodeFlags::empty(), 4096, 4096, 100, 100, 100, 4);
+        store.finalize_aggregation();
+        let lock = Arc::new(RwLock::new(store));
+
+        let snapshot = {
+            let guard = read_unpoison(&lock);
+            snapshot_dev_sweeper_from_store(&guard, NodeId(0), 100 + 40 * 86_400, 30, true)
+        };
+        let _write_guard = lock
+            .try_write()
+            .expect("store lock must be released before off-store cache measurement");
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].kind, "node_modules");
+    }
+
+    #[test]
+    fn normalize_path_key_handles_lowercase_unc_prefix() {
+        assert_eq!(
+            normalize_path_key(r"\\?\unc\Server\Share\Folder\"),
+            r"\\server\share\folder"
+        );
+        assert_eq!(
+            normalize_path_key(r"\\?\UNC\Server\Share\"),
+            r"\\server\share"
+        );
+    }
+
+    #[test]
+    fn path_is_absent_handles_long_extended_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().to_path_buf();
+        while dir.to_string_lossy().len() < 265 {
+            dir.push("segment_1234567890_abcdef");
+        }
+        let ext_dir = cuadisk_core::to_extended_path(&dir);
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let file = dir.join("long.txt");
+        let ext_file = cuadisk_core::to_extended_path(&file);
+        std::fs::write(&ext_file, b"present").unwrap();
+
+        let file_str = file.to_string_lossy().into_owned();
+        assert!(file_str.len() > 260, "expected >260 char path, got {}", file_str.len());
+        assert!(!path_is_absent(&file_str));
+
+        std::fs::remove_file(&ext_file).unwrap();
+        assert!(path_is_absent(&file_str));
+        let _ = std::fs::remove_dir_all(cuadisk_core::to_extended_path(tmp.path()));
+    }
+
+    #[test]
+    fn active_ops_register_cancel_and_guard_cleanup_with_ptr_eq() {
+        let state = AppState::default();
+        let op_id = "op-test-1".to_owned();
+        let tok1 = Arc::new(ScanCancelToken::new());
+        state.register_active_op(op_id.clone(), Arc::clone(&tok1));
+        assert!(!tok1.is_cancelled());
+        assert!(state.cancel_op_token(&op_id));
+        assert!(tok1.is_cancelled());
+
+        // Replacing same op_id cancels the old token; dropping old guard must not evict new token.
+        let tok2 = Arc::new(ScanCancelToken::new());
+        {
+            let _g1 = ActiveOpGuard {
+                state: &state,
+                op_id: op_id.clone(),
+                token: Arc::clone(&tok1),
+            };
+            state.register_active_op(op_id.clone(), Arc::clone(&tok2));
+        }
+        assert!(!tok2.is_cancelled());
+        assert!(state.cancel_op_token(&op_id));
+        assert!(tok2.is_cancelled());
+
+        {
+            let _g2 = ActiveOpGuard {
+                state: &state,
+                op_id: op_id.clone(),
+                token: Arc::clone(&tok2),
+            };
+        }
+        assert!(!state.cancel_op_token(&op_id));
     }
 }

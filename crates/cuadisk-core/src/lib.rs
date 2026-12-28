@@ -47,7 +47,8 @@ pub use query::{
     TreemapRectDto,
 };
 pub use scanner::{
-    scan_targets, to_extended_path, ScanCancelToken, ScanOptions, ScanProgress, TopChildPreview,
+    scan_targets, strip_extended_prefix, to_extended_path, ScanCancelToken, ScanOptions,
+    ScanProgress, TopChildPreview,
 };
 pub use settings::{
     is_portable_mode, load_settings, resolve_settings_path, save_settings, AppSettings,
@@ -59,7 +60,10 @@ pub use snapshot::{
     SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
 pub use store::{ExtensionId, ExtensionTable, NameSpan, Node, NodeFlags, NodeId, ScanMode, ScanStore};
-pub use sweeper::{find_dev_artifacts, DevArtifactDto};
+pub use sweeper::{
+    find_dev_artifacts, measure_off_store_global_caches, snapshot_dev_sweeper_from_store,
+    DevArtifactDto, DevSweeperSnapshot,
+};
 
 pub const APP_NAME: &str = "cuadisk";
 

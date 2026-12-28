@@ -323,9 +323,9 @@ export default function App() {
         !e.altKey &&
         !e.shiftKey
       ) {
+        e.preventDefault();
         const tab = getActiveTab(useAppStore.getState());
         if (tab && tab.status !== "scanning" && !tab.isSnapshot) {
-          e.preventDefault();
           void handleRescan(tab.scanId);
         }
       }

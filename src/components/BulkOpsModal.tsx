@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Archive, Copy, FolderInput, FolderOpen } from "lucide-react";
 import { formatBytes, formatCount } from "../lib/format";
 import { t } from "../lib/i18n";
-import { copyNodes, moveNodes, pickFolder, pickSaveFile, zipNodes } from "../lib/ipc";
+import { cancelOp, copyNodes, moveNodes, pickFolder, pickSaveFile, zipNodes } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
 import type { BulkOpMode, BulkOpResult, ConflictPolicy, StructureMode } from "../types/api";
 import { activeRowBytes } from "./gridHelpers";
@@ -49,6 +49,8 @@ export function BulkOpsModal({
   const [conflict, setConflict] = useState<ConflictPolicy>("autoRename");
   const [deleteOriginalsAfterVerify, setDeleteOriginalsAfterVerify] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const activeOpIdRef = useRef<string | null>(null);
 
   const isOpen = Boolean(mode) && targets.length > 0;
 
@@ -59,6 +61,8 @@ export function BulkOpsModal({
     setConflict("autoRename");
     setDeleteOriginalsAfterVerify(false);
     setBusy(false);
+    setCancelling(false);
+    activeOpIdRef.current = null;
     cancelRef.current?.focus();
   }, [isOpen, mode]);
 
@@ -122,7 +126,12 @@ export function BulkOpsModal({
       structureChoice === "flatten" ? "flatten" : { preserveRelative: cleanRoot };
     const nodeIds = targets.map((item) => item.nodeId);
 
+    const opId =
+      globalThis.crypto?.randomUUID?.() ??
+      `client-op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    activeOpIdRef.current = opId;
     setBusy(true);
+    setCancelling(false);
     try {
       const result =
         mode === "move"
@@ -132,6 +141,7 @@ export function BulkOpsModal({
               destDir: trimmedDest,
               structure,
               conflict,
+              opId,
             })
           : mode === "copy"
             ? await copyNodes({
@@ -140,6 +150,7 @@ export function BulkOpsModal({
                 destDir: trimmedDest,
                 structure,
                 conflict,
+                opId,
               })
             : await zipNodes({
                 scanId,
@@ -147,6 +158,7 @@ export function BulkOpsModal({
                 destZip: trimmedDest,
                 structure,
                 deleteOriginalsAfterVerify,
+                opId,
               });
 
       const store = useAppStore.getState();
@@ -174,8 +186,26 @@ export function BulkOpsModal({
     } catch (err) {
       useAppStore.getState().setToastError(String(err));
     } finally {
+      activeOpIdRef.current = null;
       setBusy(false);
+      setCancelling(false);
       useAppStore.getState().setActiveOp(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!busy) {
+      onClose();
+      return;
+    }
+    const targetOpId = activeOpIdRef.current ?? useAppStore.getState().activeOp?.opId;
+    if (!targetOpId || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelOp(targetOpId);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+      setCancelling(false);
     }
   };
 
@@ -377,8 +407,8 @@ export function BulkOpsModal({
             ref={cancelRef}
             type="button"
             className="fluent-btn"
-            disabled={busy}
-            onClick={onClose}
+            disabled={cancelling}
+            onClick={() => void handleCancel()}
           >
             {t(locale, "bulk.cancel")}
           </button>

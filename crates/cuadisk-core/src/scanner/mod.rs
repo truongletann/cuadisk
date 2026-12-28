@@ -124,26 +124,44 @@ pub fn to_extended_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-pub(crate) fn strip_extended_prefix(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+pub fn strip_extended_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest.as_bytes()[..4].eq_ignore_ascii_case(b"UNC\\") {
+            return format!(r"\\{}", &rest[4..]);
+        }
         rest.to_string()
     } else {
         path.to_string()
     }
 }
 
-pub(crate) fn normalize_display_target(raw: &str) -> String {
-    let stripped = strip_extended_prefix(raw.trim()).replace('/', "\\");
-    if stripped.len() == 2 && stripped.as_bytes()[0].is_ascii_alphabetic() && stripped.as_bytes()[1] == b':' {
-        return format!("{stripped}\\");
+fn is_drive_root_str(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+pub fn normalize_display_target(raw: &str) -> String {
+    let mut stripped = strip_extended_prefix(raw.trim()).replace('/', "\\");
+    while stripped.ends_with(r"\.") {
+        let new_len = stripped.len() - 2;
+        stripped.truncate(new_len);
+        while stripped.ends_with('\\') && !is_drive_root_str(&stripped) && stripped != r"\\" {
+            stripped.pop();
+        }
+        if stripped.len() == 2
+            && stripped.as_bytes()[0].is_ascii_alphabetic()
+            && stripped.as_bytes()[1] == b':'
+        {
+            break;
+        }
     }
-    let is_drive_root = stripped.len() == 3
+    if stripped.len() == 2
         && stripped.as_bytes()[0].is_ascii_alphabetic()
         && stripped.as_bytes()[1] == b':'
-        && stripped.as_bytes()[2] == b'\\';
-    if is_drive_root {
+    {
+        return format!("{stripped}\\");
+    }
+    if is_drive_root_str(&stripped) {
         stripped
     } else {
         stripped.trim_end_matches('\\').to_string()
@@ -392,5 +410,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store_sub.scan_mode(), ScanMode::Win32);
+    }
+
+    #[test]
+    fn strip_extended_prefix_handles_lowercase_unc_and_normalize_strips_trailing_dot() {
+        assert_eq!(
+            strip_extended_prefix(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_extended_prefix(r"\\?\unc\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            strip_extended_prefix(r"\\?\Unc\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(normalize_display_target(r"C:\."), r"C:\");
+        assert_eq!(normalize_display_target(r"C:\\."), r"C:\");
+        assert_eq!(normalize_display_target(r"D:\My Projects\."), r"D:\My Projects");
+        assert_eq!(normalize_display_target(r"D:\My Projects\\."), r"D:\My Projects");
+        assert_eq!(normalize_display_target(r"\\?\unc\server\share\."), r"\\server\share");
+        assert_eq!(normalize_display_target(r"C:\dir\.."), r"C:\dir\..");
     }
 }

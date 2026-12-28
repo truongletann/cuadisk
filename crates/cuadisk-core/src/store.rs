@@ -772,6 +772,16 @@ impl ScanStore {
                 "corrupt snapshot: missing root node".into(),
             ));
         }
+        if self.nodes[0].parent.is_some() {
+            return Err(crate::CoreError::InvalidInput(
+                "corrupt snapshot: root node must not have a parent".into(),
+            ));
+        }
+        if !self.nodes[0].is_dir() {
+            return Err(crate::CoreError::InvalidInput(
+                "corrupt snapshot: root node must be a directory".into(),
+            ));
+        }
         let n = self.nodes.len();
         for (idx, node) in self.nodes.iter().enumerate() {
             let start = node.name_span.offset as usize;
@@ -791,6 +801,11 @@ impl ScanStore {
                         "corrupt snapshot: out-of-bounds node link on node {idx}"
                     )));
                 }
+            }
+            if !node.is_dir() && node.first_child.is_some() {
+                return Err(crate::CoreError::InvalidInput(format!(
+                    "corrupt snapshot: non-directory node {idx} has children"
+                )));
             }
             if (node.ext_id.0 as usize) >= self.extensions.len() {
                 return Err(crate::CoreError::InvalidInput(format!(
@@ -816,6 +831,12 @@ impl ScanStore {
                     return Err(crate::CoreError::InvalidInput(
                         "corrupt snapshot: sibling cycle detected".into(),
                     ));
+                }
+                if self.nodes[child.index()].parent != id {
+                    return Err(crate::CoreError::InvalidInput(format!(
+                        "corrupt snapshot: parent link mismatch on node {}",
+                        child.index()
+                    )));
                 }
                 stack.push(child);
                 child = self.nodes[child.index()].next_sibling;
@@ -1079,5 +1100,46 @@ mod tests {
         assert_eq!(store.node(store.root_id()).logical_size, 0);
         assert_eq!(store.effective_sizes(store.root_id()), (0, 0, 0));
         assert!(!store.is_node_visible(store.root_id()));
+    }
+
+    #[test]
+    fn validate_integrity_rejects_cyclic_parent_and_structural_invariants() {
+        let mut store = ScanStore::new("D:\\root", ScanMode::Win32);
+        let dir = store.add_node(store.root_id(), "dir", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let file = store.add_node(dir, "file.txt", NodeFlags::empty(), 10, 16, 0, 0, 0, 0);
+        store.finalize_aggregation();
+        assert!(store.validate_integrity().is_ok());
+
+        // Cyclic parent pointer on child node.
+        let mut bad_parent = store.clone();
+        bad_parent.nodes[dir.index()].parent = file;
+        assert!(matches!(
+            bad_parent.validate_integrity(),
+            Err(crate::CoreError::InvalidInput(_))
+        ));
+
+        // Root must not have a parent.
+        let mut bad_root_parent = store.clone();
+        bad_root_parent.nodes[0].parent = dir;
+        assert!(matches!(
+            bad_root_parent.validate_integrity(),
+            Err(crate::CoreError::InvalidInput(_))
+        ));
+
+        // Root must be a directory.
+        let mut bad_root_kind = store.clone();
+        bad_root_kind.nodes[0].flags = NodeFlags::empty();
+        assert!(matches!(
+            bad_root_kind.validate_integrity(),
+            Err(crate::CoreError::InvalidInput(_))
+        ));
+
+        // Non-directory node must not have children.
+        let mut bad_file_child = store;
+        bad_file_child.nodes[file.index()].first_child = dir;
+        assert!(matches!(
+            bad_file_child.validate_integrity(),
+            Err(crate::CoreError::InvalidInput(_))
+        ));
     }
 }

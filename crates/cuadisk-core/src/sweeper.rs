@@ -49,6 +49,12 @@ struct PendingArtifact {
     kind: &'static str,
 }
 
+#[derive(Debug, Clone)]
+pub struct DevSweeperSnapshot {
+    pub items: Vec<DevArtifactDto>,
+    pub(crate) pending_caches: Vec<GlobalCacheSpec>,
+}
+
 pub fn find_dev_artifacts(
     store: &ScanStore,
     scope: NodeId,
@@ -56,14 +62,27 @@ pub fn find_dev_artifacts(
     min_stale_days: u32,
     include_global_caches: bool,
 ) -> Vec<DevArtifactDto> {
+    let snapshot =
+        snapshot_dev_sweeper_from_store(store, scope, now_secs, min_stale_days, include_global_caches);
+    measure_off_store_global_caches(snapshot, now_secs)
+}
+
+pub fn snapshot_dev_sweeper_from_store(
+    store: &ScanStore,
+    scope: NodeId,
+    now_secs: i64,
+    min_stale_days: u32,
+    include_global_caches: bool,
+) -> DevSweeperSnapshot {
     let specs = if include_global_caches {
         default_global_cache_specs()
     } else {
         Vec::new()
     };
-    find_dev_artifacts_with_caches(store, scope, now_secs, min_stale_days, &specs)
+    snapshot_dev_sweeper_with_caches(store, scope, now_secs, min_stale_days, &specs)
 }
 
+#[cfg(test)]
 pub(crate) fn find_dev_artifacts_with_caches(
     store: &ScanStore,
     scope: NodeId,
@@ -71,25 +90,102 @@ pub(crate) fn find_dev_artifacts_with_caches(
     min_stale_days: u32,
     cache_specs: &[GlobalCacheSpec],
 ) -> Vec<DevArtifactDto> {
-    let mut results = Vec::new();
+    let snapshot =
+        snapshot_dev_sweeper_with_caches(store, scope, now_secs, min_stale_days, cache_specs);
+    measure_off_store_global_caches(snapshot, now_secs)
+}
+
+pub(crate) fn snapshot_dev_sweeper_with_caches(
+    store: &ScanStore,
+    scope: NodeId,
+    now_secs: i64,
+    min_stale_days: u32,
+    cache_specs: &[GlobalCacheSpec],
+) -> DevSweeperSnapshot {
+    let mut items = Vec::new();
 
     if scope.is_some() && scope.index() < store.len() {
         let scope_node = store.node(scope);
         if !scope_node.is_tombstoned() && scope_node.is_dir() {
-            collect_in_store_artifacts(store, scope, now_secs, min_stale_days, &mut results);
+            collect_in_store_artifacts(store, scope, now_secs, min_stale_days, &mut items);
         }
     }
 
-    if !cache_specs.is_empty() {
-        collect_global_caches(store, cache_specs, now_secs, &mut results);
+    let mut pending_caches = Vec::new();
+    for spec in cache_specs {
+        let norm_path = normalize_display_target(&spec.path);
+        if norm_path.is_empty() {
+            continue;
+        }
+        if let Some(node_id) = find_dir_node_by_path(store, &norm_path) {
+            let node = store.node(node_id);
+            if node.logical_size == 0 {
+                continue;
+            }
+            let last_activity = if node.max_mtime_secs != 0 {
+                node.max_mtime_secs
+            } else {
+                node.mtime_secs
+            };
+            let artifact_path = store.node_path(node_id);
+            items.push(DevArtifactDto {
+                node_id: Some(node_id.0),
+                project_name: spec.display_name.to_string(),
+                project_path: artifact_path.clone(),
+                artifact_path,
+                kind: spec.kind.to_string(),
+                logical_size: node.logical_size,
+                allocated_size: node.allocated_size,
+                last_source_activity_secs: last_activity,
+                stale_days: compute_stale_days(now_secs, last_activity),
+                is_global_cache: true,
+            });
+        } else {
+            pending_caches.push(GlobalCacheSpec {
+                kind: spec.kind,
+                display_name: spec.display_name,
+                path: norm_path,
+            });
+        }
     }
 
-    results.sort_by(|a, b| {
+    DevSweeperSnapshot {
+        items,
+        pending_caches,
+    }
+}
+
+pub fn measure_off_store_global_caches(
+    mut snapshot: DevSweeperSnapshot,
+    now_secs: i64,
+) -> Vec<DevArtifactDto> {
+    for spec in snapshot.pending_caches {
+        if let Some((logical_size, allocated_size, last_activity)) = measure_dir_on_disk(&spec.path)
+        {
+            if logical_size == 0 {
+                continue;
+            }
+            snapshot.items.push(DevArtifactDto {
+                node_id: None,
+                project_name: spec.display_name.to_string(),
+                project_path: spec.path.clone(),
+                artifact_path: spec.path,
+                kind: spec.kind.to_string(),
+                logical_size,
+                allocated_size,
+                last_source_activity_secs: last_activity,
+                stale_days: compute_stale_days(now_secs, last_activity),
+                is_global_cache: true,
+            });
+        }
+    }
+
+    snapshot.items.sort_by(|a, b| {
         b.logical_size
             .cmp(&a.logical_size)
             .then_with(|| a.artifact_path.cmp(&b.artifact_path))
     });
-    results
+    snapshot.items
 }
 
 fn collect_in_store_artifacts(
@@ -420,65 +516,6 @@ fn default_global_cache_specs() -> Vec<GlobalCacheSpec> {
         }
     }
     specs
-}
-
-fn collect_global_caches(
-    store: &ScanStore,
-    specs: &[GlobalCacheSpec],
-    now_secs: i64,
-    out: &mut Vec<DevArtifactDto>,
-) {
-    for spec in specs {
-        let norm_path = normalize_display_target(&spec.path);
-        if norm_path.is_empty() {
-            continue;
-        }
-
-        if let Some(node_id) = find_dir_node_by_path(store, &norm_path) {
-            let node = store.node(node_id);
-            if node.logical_size == 0 {
-                continue;
-            }
-            let last_activity = if node.max_mtime_secs != 0 {
-                node.max_mtime_secs
-            } else {
-                node.mtime_secs
-            };
-            let artifact_path = store.node_path(node_id);
-            out.push(DevArtifactDto {
-                node_id: Some(node_id.0),
-                project_name: spec.display_name.to_string(),
-                project_path: artifact_path.clone(),
-                artifact_path,
-                kind: spec.kind.to_string(),
-                logical_size: node.logical_size,
-                allocated_size: node.allocated_size,
-                last_source_activity_secs: last_activity,
-                stale_days: compute_stale_days(now_secs, last_activity),
-                is_global_cache: true,
-            });
-            continue;
-        }
-
-        if let Some((logical_size, allocated_size, last_activity)) = measure_dir_on_disk(&norm_path)
-        {
-            if logical_size == 0 {
-                continue;
-            }
-            out.push(DevArtifactDto {
-                node_id: None,
-                project_name: spec.display_name.to_string(),
-                project_path: norm_path.clone(),
-                artifact_path: norm_path,
-                kind: spec.kind.to_string(),
-                logical_size,
-                allocated_size,
-                last_source_activity_secs: last_activity,
-                stale_days: compute_stale_days(now_secs, last_activity),
-                is_global_cache: true,
-            });
-        }
-    }
 }
 
 fn find_dir_node_by_path(store: &ScanStore, target_norm: &str) -> Option<NodeId> {

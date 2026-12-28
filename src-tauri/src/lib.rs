@@ -112,6 +112,7 @@ pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mo
             commands::move_nodes,
             commands::copy_nodes,
             commands::zip_nodes,
+            commands::cancel_op,
             commands::open_explorer,
             commands::open_terminal,
             commands::show_properties,

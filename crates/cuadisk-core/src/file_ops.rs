@@ -556,9 +556,33 @@ fn transfer_directory_iterative(
         }
     }
 
+    transfer_directory_into_target(
+        src_dir,
+        target_root,
+        is_move,
+        policy,
+        cancel,
+        report,
+        on_progress,
+        last_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_directory_into_target(
+    src_dir: &Path,
+    target_root: PathBuf,
+    is_move: bool,
+    policy: ConflictPolicy,
+    cancel: &ScanCancelToken,
+    report: &mut BatchOpReport,
+    on_progress: &impl Fn(usize, u64, &str),
+    last_progress: &mut Instant,
+) -> (bool, bool) {
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(src_dir.to_path_buf(), target_root)];
     let mut had_error = false;
     let mut had_reparse = false;
+    let mut had_skipped = false;
     let mut cancelled = false;
 
     while let Some((cur_src, cur_dest)) = stack.pop() {
@@ -633,7 +657,10 @@ fn transfer_directory_iterative(
                     policy,
                 ) {
                     Ok(Some(p)) => p,
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        had_skipped = true;
+                        continue;
+                    }
                     Err(err) => {
                         report
                             .errors
@@ -677,7 +704,7 @@ fn transfer_directory_iterative(
         return (false, cancelled);
     }
 
-    if is_move && !had_reparse {
+    if is_move && !had_reparse && !had_skipped {
         let src_str = src_dir.to_string_lossy().into_owned();
         let del_report = delete_paths(
             std::slice::from_ref(&src_str),
@@ -689,11 +716,17 @@ fn transfer_directory_iterative(
             report.errors.extend(del_report.errors);
             return (false, false);
         }
-    } else if is_move && had_reparse {
-        report.errors.push((
-            src_dir.to_string_lossy().into_owned(),
-            "directory contained a junction/symlink that was skipped; source kept intact".into(),
-        ));
+    } else if is_move && (had_reparse || had_skipped) {
+        let msg = if had_reparse && had_skipped {
+            "directory contained skipped junctions/symlinks and conflicting files; source kept intact"
+        } else if had_reparse {
+            "directory contained a junction/symlink that was skipped; source kept intact"
+        } else {
+            "directory contained conflicting files that were skipped; source kept intact"
+        };
+        report
+            .errors
+            .push((src_dir.to_string_lossy().into_owned(), msg.into()));
         return (false, false);
     }
 
@@ -722,7 +755,7 @@ pub fn bulk_transfer(
 
     let dest_path = Path::new(dest_trimmed);
     let ext_dest_root = to_extended_path(dest_path);
-    match std::fs::symlink_metadata(&ext_dest_root) {
+    let dest_exists = match std::fs::symlink_metadata(&ext_dest_root) {
         Ok(meta) if !meta.is_dir() => {
             for raw in paths {
                 report.errors.push((
@@ -732,22 +765,55 @@ pub fn bulk_transfer(
             }
             return report;
         }
-        Ok(_) => {}
-        Err(_) => {
-            if let Err(err) = std::fs::create_dir_all(&ext_dest_root) {
-                for raw in paths {
-                    report.errors.push((
-                        raw.clone(),
-                        format!("failed to create destination directory: {err}"),
-                    ));
-                }
-                return report;
+        Ok(_) => true,
+        Err(_) => false,
+    };
+
+    // Preflight directory self/descendant checks before creating dest_dir so
+    // rejected self-move/copy never pollutes the source tree with empty folders.
+    let mut rejected_self_descendant = false;
+    let mut skip_indices = vec![false; paths.len()];
+    for (idx, raw) in paths.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') || is_drive_or_unc_root(trimmed) {
+            continue;
+        }
+        let src_path = Path::new(trimmed);
+        let ext_src = to_extended_path(src_path);
+        if let Ok(meta) = std::fs::symlink_metadata(&ext_src) {
+            if !is_reparse_point_meta(&meta)
+                && meta.is_dir()
+                && is_same_or_descendant_dir(src_path, dest_path)
+            {
+                report.errors.push((
+                    raw.clone(),
+                    "cannot move or copy directory into itself or a descendant".into(),
+                ));
+                skip_indices[idx] = true;
+                rejected_self_descendant = true;
             }
+        }
+    }
+    if rejected_self_descendant && !dest_exists {
+        return report;
+    }
+    if !dest_exists && paths.iter().enumerate().any(|(i, _)| !skip_indices[i]) {
+        if let Err(err) = std::fs::create_dir_all(&ext_dest_root) {
+            for raw in paths {
+                report.errors.push((
+                    raw.clone(),
+                    format!("failed to create destination directory: {err}"),
+                ));
+            }
+            return report;
         }
     }
 
     let mut last_progress = Instant::now() - BULK_PROGRESS_THROTTLE;
-    for raw in paths {
+    for (idx, raw) in paths.iter().enumerate() {
+        if skip_indices[idx] {
+            continue;
+        }
         if cancel.is_cancelled() {
             break;
         }
@@ -1355,10 +1421,26 @@ pub fn bulk_zip(
 }
 
 fn is_root_shape(path_str: &str) -> bool {
+    let slash_norm = path_str.replace('/', "\\");
+    let had_ext_prefix = slash_norm.starts_with(r"\\?\");
     let stripped = strip_extended_prefix(path_str).replace('/', "\\");
     let no_trail = stripped.trim_end_matches('\\');
     if no_trail.is_empty() {
         return true;
+    }
+    if had_ext_prefix {
+        if let Some(rest) = no_trail
+            .get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("Volume{"))
+            .and_then(|_| no_trail.get(7..))
+        {
+            if rest.ends_with('}')
+                && rest.len() > 1
+                && !rest[..rest.len() - 1].contains(['\\', '}'])
+            {
+                return true;
+            }
+        }
     }
     let bytes = no_trail.as_bytes();
     if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -3018,5 +3100,123 @@ mod tests {
             assert_eq!(std::fs::read(&sym_entry).unwrap(), b"overwritten-entry");
             assert_eq!(std::fs::read(&secret).unwrap(), b"untouched-secret");
         }
+    }
+
+    #[test]
+    fn bulk_transfer_directory_move_skip_preserves_conflicting_source_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src").join("project");
+        let dest_root = tmp.path().join("dest");
+        let existing_target = dest_root.join("project");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&existing_target).unwrap();
+
+        std::fs::write(src_dir.join("conflict.txt"), b"source-version").unwrap();
+        std::fs::write(src_dir.join("unique.txt"), b"unique-version").unwrap();
+        std::fs::write(existing_target.join("conflict.txt"), b"dest-version").unwrap();
+
+        // Case 1: bulk_transfer skips the existing target directory and leaves source intact.
+        let report = bulk_transfer(
+            &[src_dir.to_string_lossy().into_owned()],
+            &dest_root.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::Skip,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(report.succeeded, 0);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(
+            std::fs::read(src_dir.join("conflict.txt")).unwrap(),
+            b"source-version"
+        );
+        assert_eq!(
+            std::fs::read(src_dir.join("unique.txt")).unwrap(),
+            b"unique-version"
+        );
+        assert_eq!(
+            std::fs::read(existing_target.join("conflict.txt")).unwrap(),
+            b"dest-version"
+        );
+        assert!(!existing_target.join("unique.txt").exists());
+
+        // Case 2: if a conflicting target file exists during directory merge (e.g., TOCTOU race),
+        // had_skipped must prevent permanent deletion of src_dir.
+        let mut merge_report = BatchOpReport::default();
+        let mut last_progress = Instant::now();
+        let (ok, cancelled) = transfer_directory_into_target(
+            &src_dir,
+            existing_target.clone(),
+            true,
+            ConflictPolicy::Skip,
+            &ScanCancelToken::new(),
+            &mut merge_report,
+            &|_, _, _| {},
+            &mut last_progress,
+        );
+        assert!(!ok);
+        assert!(!cancelled);
+        assert_eq!(merge_report.errors.len(), 1);
+        assert!(
+            merge_report.errors[0].1.contains("skipped"),
+            "unexpected error message: {:?}",
+            merge_report.errors
+        );
+        assert_eq!(
+            std::fs::read(src_dir.join("conflict.txt")).unwrap(),
+            b"source-version"
+        );
+        assert_eq!(
+            std::fs::read(existing_target.join("conflict.txt")).unwrap(),
+            b"dest-version"
+        );
+        assert_eq!(
+            std::fs::read(existing_target.join("unique.txt")).unwrap(),
+            b"unique-version"
+        );
+    }
+
+    #[test]
+    fn bulk_transfer_rejects_descendant_dest_without_creating_dest_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("work");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("a.txt"), b"hello").unwrap();
+        let dest_dir = src_dir.join("nested").join("out");
+
+        let report = bulk_transfer(
+            &[src_dir.to_string_lossy().into_owned()],
+            &dest_dir.to_string_lossy(),
+            true,
+            &StructureMode::Flatten,
+            ConflictPolicy::AutoRename,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(report.succeeded, 0);
+        assert_eq!(report.errors.len(), 1);
+        assert!(!dest_dir.exists());
+        assert!(!src_dir.join("nested").exists());
+        assert!(src_dir.join("a.txt").exists());
+    }
+
+    #[test]
+    fn is_root_shape_handles_lowercase_unc_and_volume_guid_roots() {
+        assert!(is_root_shape(r"\\?\unc\server\share"));
+        assert!(is_root_shape(r"\\?\unc\server\share\"));
+        assert!(!is_root_shape(r"\\?\unc\server\share\sub"));
+        assert!(is_root_shape(
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\"
+        ));
+        assert!(is_root_shape(
+            r"\\?\volume{12345678-1234-1234-1234-123456789abc}\"
+        ));
+        assert!(!is_root_shape(
+            r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\Users"
+        ));
+        assert!(!is_root_shape(
+            r"Volume{12345678-1234-1234-1234-123456789abc}"
+        ));
     }
 }
