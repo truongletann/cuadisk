@@ -985,7 +985,7 @@ pub fn search_nodes(
     let scope_size = pick_size(size_mode, sl, sa);
     let mut entries = Vec::new();
     visit_visible_descendants(store, scope, |id, _| {
-        if !compiled.matches_node(store, id) {
+        if !compiled.matches_search_node(store, id) {
             return;
         }
         let (logical, allocated, files) = store.effective_sizes(id);
@@ -1449,6 +1449,99 @@ mod tests {
         assert_eq!(folders.total, 1);
         assert_eq!(folders.items[0].name, "media");
         assert!(folders.items[0].is_dir);
+    }
+
+    #[test]
+    fn search_nodes_custom_matches_both_files_and_directories_with_effective_sizes() {
+        let mut store = build_sample_store();
+        let both = search_nodes(
+            &store,
+            store.root_id(),
+            &FilterSpec {
+                include_globs: vec!["m*".into()],
+                files_only: false,
+                folders_only: false,
+                ..Default::default()
+            },
+            SortColumn::Size,
+            SortDir::Desc,
+            SizeMode::Logical,
+            0,
+            10,
+        );
+        // Matches dir "media" (3500), file "movie.mp4" (1000), and file "main.rs" (400)
+        assert_eq!(both.total, 3);
+        let names_and_dirs: Vec<(&str, bool)> = both
+            .items
+            .iter()
+            .map(|r| (r.name.as_str(), r.is_dir))
+            .collect();
+        assert_eq!(
+            names_and_dirs,
+            vec![("media", true), ("movie.mp4", false), ("main.rs", false)]
+        );
+
+        // Under an active FilterOverlay, directory size predicates use effective_sizes(id).0.
+        // Without filter, media is 3500 (> 2000). Filtered to *.mp4, media is 1500 (< 2000).
+        let unfiltered_large = search_nodes(
+            &store,
+            store.root_id(),
+            &FilterSpec {
+                include_globs: vec!["m*".into()],
+                min_size: Some(2_000),
+                ..Default::default()
+            },
+            SortColumn::Size,
+            SortDir::Desc,
+            SizeMode::Logical,
+            0,
+            10,
+        );
+        assert_eq!(unfiltered_large.total, 1);
+        assert_eq!(unfiltered_large.items[0].name, "media");
+
+        store
+            .apply_filter(FilterSpec {
+                include_globs: vec!["*.mp4".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let filtered_large = search_nodes(
+            &store,
+            store.root_id(),
+            &FilterSpec {
+                include_globs: vec!["m*".into()],
+                min_size: Some(2_000),
+                ..Default::default()
+            },
+            SortColumn::Size,
+            SortDir::Desc,
+            SizeMode::Logical,
+            0,
+            10,
+        );
+        assert_eq!(filtered_large.total, 0);
+
+        let filtered_both = search_nodes(
+            &store,
+            store.root_id(),
+            &FilterSpec {
+                include_globs: vec!["m*".into()],
+                min_size: Some(1_000),
+                ..Default::default()
+            },
+            SortColumn::Size,
+            SortDir::Desc,
+            SizeMode::Logical,
+            0,
+            10,
+        );
+        let filtered_names: Vec<(&str, bool)> = filtered_both
+            .items
+            .iter()
+            .map(|r| (r.name.as_str(), r.is_dir))
+            .collect();
+        assert_eq!(filtered_names, vec![("media", true), ("movie.mp4", false)]);
     }
 
     #[test]

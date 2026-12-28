@@ -73,6 +73,7 @@ pub(crate) struct CompiledFilter {
     max_date_secs: Option<i64>,
     required_flags: NodeFlags,
     excluded_flags: NodeFlags,
+    files_only: bool,
     folders_only: bool,
 }
 
@@ -161,18 +162,40 @@ impl CompiledFilter {
             max_date_secs: spec.max_date_secs,
             required_flags: spec.required_flags,
             excluded_flags: spec.excluded_flags,
+            files_only: spec.files_only,
             folders_only: spec.folders_only,
         })
     }
 
     pub(crate) fn matches_node(&self, store: &ScanStore, id: NodeId) -> bool {
         let node = store.node(id);
+        if node.is_tombstoned() || self.folders_only != node.is_dir() {
+            return false;
+        }
+        self.matches_predicates(store, id, node.logical_size)
+    }
+
+    pub(crate) fn matches_search_node(&self, store: &ScanStore, id: NodeId) -> bool {
+        let node = store.node(id);
         if node.is_tombstoned() {
             return false;
         }
-        if self.folders_only != node.is_dir() {
+        if self.files_only && node.is_dir() {
             return false;
         }
+        if self.folders_only && !node.is_dir() {
+            return false;
+        }
+        let logical_size = if node.is_dir() {
+            store.effective_sizes(id).0
+        } else {
+            node.logical_size
+        };
+        self.matches_predicates(store, id, logical_size)
+    }
+
+    fn matches_predicates(&self, store: &ScanStore, id: NodeId, logical_size: u64) -> bool {
+        let node = store.node(id);
         if !self.required_flags.is_empty() && !node.flags.contains(self.required_flags) {
             return false;
         }
@@ -180,12 +203,12 @@ impl CompiledFilter {
             return false;
         }
         if let Some(min) = self.min_size {
-            if node.logical_size < min {
+            if logical_size < min {
                 return false;
             }
         }
         if let Some(max) = self.max_size {
-            if node.logical_size > max {
+            if logical_size > max {
                 return false;
             }
         }
