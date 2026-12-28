@@ -11,6 +11,10 @@ rust-version = "1.92"
 [workspace.dependencies]
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
+bitflags = { version = "2", features = ["serde"] }
+rayon = "1"
+regex = "1"
+globset = "0.4"
 tauri = "2.13"
 tauri-build = "2.8"
 cuadisk-core = { path = "crates/cuadisk-core" }

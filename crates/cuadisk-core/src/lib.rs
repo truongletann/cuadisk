@@ -1,5 +1,11 @@
 use thiserror::Error;
 
+pub mod filter;
+pub mod store;
+
+pub use filter::{DateField, FilterOverlay, FilterSpec};
+pub use store::{ExtensionId, ExtensionTable, NameSpan, Node, NodeFlags, NodeId, ScanMode, ScanStore};
+
 pub const APP_NAME: &str = "cuadisk";
 
 #[derive(Debug, Error)]
