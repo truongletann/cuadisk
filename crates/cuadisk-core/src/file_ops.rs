@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -142,9 +142,73 @@ fn normalize_shell_path(raw: &str) -> CoreResult<String> {
     Ok(display)
 }
 
+const MAX_PATH_NO_NUL: usize = 259;
+
 #[cfg(any(windows, test))]
-fn powershell_set_location_cmd(dir: &str) -> String {
-    format!("Set-Location -LiteralPath '{}'", dir.replace('\'', "''"))
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TerminalLaunchSpec {
+    program: PathBuf,
+    args: Vec<String>,
+    current_dir: Option<String>,
+    env: Vec<(&'static str, String)>,
+    new_console: bool,
+}
+
+#[cfg(any(windows, test))]
+fn plan_terminal_launches(dir: &str, wt_path: Option<&Path>) -> Vec<TerminalLaunchSpec> {
+    let mut plan = Vec::with_capacity(3);
+    // wt.exe treats ';' as a subcommand separator even inside quoted -d args,
+    // so bypass it whenever the directory contains ';'.
+    if let Some(wt) = wt_path {
+        if !dir.contains(';') {
+            plan.push(TerminalLaunchSpec {
+                program: wt.to_path_buf(),
+                args: vec!["-d".into(), dir.to_string()],
+                current_dir: None,
+                env: Vec::new(),
+                new_console: false,
+            });
+        }
+    }
+    // Pass dir via cwd + env var so PowerShell 5.1 never parses user characters
+    // (including Unicode curly quotes U+2018..U+201B) as script syntax.
+    plan.push(TerminalLaunchSpec {
+        program: PathBuf::from("powershell.exe"),
+        args: vec![
+            "-NoExit".into(),
+            "-Command".into(),
+            "Set-Location -LiteralPath $env:CUADISK_TARGET_DIR".into(),
+        ],
+        current_dir: Some(dir.to_string()),
+        env: vec![("CUADISK_TARGET_DIR", dir.to_string())],
+        new_console: true,
+    });
+    // Pass dir via cwd only so cmd.exe never expands %VAR% inside a cd /D string.
+    plan.push(TerminalLaunchSpec {
+        program: PathBuf::from("cmd.exe"),
+        args: vec!["/K".into()],
+        current_dir: Some(dir.to_string()),
+        env: Vec::new(),
+        new_console: true,
+    });
+    plan
+}
+
+#[cfg(any(windows, test))]
+fn recycle_parsing_path(trimmed: &str) -> String {
+    // SHCreateItemFromParsingName rejects \\?\ prefixes; pass standard paths (including 256-259 chars).
+    normalize_display_target(trimmed)
+}
+
+#[cfg(any(windows, test))]
+fn format_shell_item_error(display: &str, err_detail: &str) -> String {
+    if display.encode_utf16().count() > MAX_PATH_NO_NUL {
+        format!(
+            "path exceeds MAX_PATH ({MAX_PATH_NO_NUL} chars) and Recycle Bin rejected it ({err_detail}); use Permanent Delete instead"
+        )
+    } else {
+        format!("failed to create shell item: {err_detail}")
+    }
 }
 
 #[cfg(windows)]
@@ -177,7 +241,10 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    use super::{is_drive_or_unc_root, normalize_shell_path, powershell_set_location_cmd, BatchOpReport};
+    use super::{
+        format_shell_item_error, is_drive_or_unc_root, normalize_shell_path,
+        plan_terminal_launches, recycle_parsing_path, BatchOpReport,
+    };
     use crate::scanner::{
         normalize_display_target, strip_extended_prefix, to_extended_path, ScanCancelToken,
     };
@@ -185,7 +252,6 @@ mod win {
 
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
     const PROGRESS_THROTTLE: Duration = Duration::from_millis(50);
-    const SHELL_ITEM_STANDARD_PATH_LIMIT: usize = 255;
 
     struct FindHandleGuard(HANDLE);
 
@@ -630,7 +696,7 @@ mod win {
                 continue;
             }
 
-            let display = normalize_display_target(trimmed);
+            let display = recycle_parsing_path(trimmed);
             let ext = to_extended_path(Path::new(trimmed));
             let ext_wide = with_null(&path_to_wide_no_null(&ext));
             let attrs = match get_file_attrs_wide(&ext_wide) {
@@ -736,6 +802,8 @@ mod win {
             }
         };
 
+        // FOFX_RECYCLEONDELETE (without FOF_WANTNUKEWARNING) forces failure instead of silently
+        // permanently deleting items that cannot be recycled (e.g., oversized items).
         let flags = FOF_ALLOWUNDO
             | FOF_NOCONFIRMATION
             | FOF_NOERRORUI
@@ -757,24 +825,13 @@ mod win {
                 break;
             }
 
-            let is_long = cand.display.encode_utf16().count() > SHELL_ITEM_STANDARD_PATH_LIMIT;
-            let parsing_wide = if is_long {
-                cand.ext_wide.clone()
-            } else {
-                to_wide_null_str(&cand.display)
-            };
+            let parsing_wide = to_wide_null_str(&cand.display);
 
             let item: IShellItem =
                 match unsafe { SHCreateItemFromParsingName(PCWSTR(parsing_wide.as_ptr()), None) } {
                     Ok(i) => i,
                     Err(e) => {
-                        let msg = if is_long {
-                            format!(
-                                "path exceeds {SHELL_ITEM_STANDARD_PATH_LIMIT} chars and Recycle Bin rejected it ({e}); use Permanent Delete instead"
-                            )
-                        } else {
-                            format!("failed to create shell item: {e}")
-                        };
+                        let msg = format_shell_item_error(&cand.display, &e.to_string());
                         report.errors.push((cand.raw.clone(), msg));
                         continue;
                     }
@@ -868,27 +925,29 @@ mod win {
             ));
         }
 
-        if let Some(wt_path) = find_on_path("wt.exe") {
-            if Command::new(wt_path).args(["-d", &dir]).spawn().is_ok() {
-                return Ok(());
+        let wt_path = find_on_path("wt.exe");
+        let plan = plan_terminal_launches(&dir, wt_path.as_deref());
+        let mut last_err = None;
+        for spec in plan {
+            let mut cmd = Command::new(&spec.program);
+            cmd.args(&spec.args);
+            if let Some(ref cwd) = spec.current_dir {
+                cmd.current_dir(cwd);
+            }
+            for (key, value) in &spec.env {
+                cmd.env(key, value);
+            }
+            if spec.new_console {
+                cmd.creation_flags(CREATE_NEW_CONSOLE);
+            }
+            match cmd.spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last_err = Some(e),
             }
         }
-
-        let ps_cmd = powershell_set_location_cmd(&dir);
-        if Command::new("powershell.exe")
-            .args(["-NoExit", "-Command", &ps_cmd])
-            .creation_flags(CREATE_NEW_CONSOLE)
-            .spawn()
-            .is_ok()
-        {
-            return Ok(());
-        }
-
-        Command::new("cmd.exe")
-            .raw_arg(format!("/K cd /D \"{dir}\""))
-            .creation_flags(CREATE_NEW_CONSOLE)
-            .spawn()?;
-        Ok(())
+        Err(last_err
+            .map(CoreError::Io)
+            .unwrap_or_else(|| CoreError::Other("failed to launch terminal".into())))
     }
 
     pub(super) fn show_properties_dialog(path: &str) -> CoreResult<()> {
@@ -912,7 +971,7 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -1188,11 +1247,66 @@ mod tests {
     }
 
     #[test]
-    fn powershell_set_location_cmd_escapes_single_quotes_and_special_chars() {
+    fn terminal_launch_plan_prevents_injection_across_all_shells() {
+        let wt = Path::new(r"C:\Apps\wt.exe");
+
+        // Normal path uses wt.exe first, then safe PowerShell, then safe cmd.exe.
+        let normal_dir = r"D:\Projects\cuadisk";
+        let normal_plan = plan_terminal_launches(normal_dir, Some(wt));
+        assert_eq!(normal_plan.len(), 3);
+        assert_eq!(normal_plan[0].program, wt);
+        assert_eq!(normal_plan[0].args, vec!["-d", normal_dir]);
+        assert!(!normal_plan[0].new_console);
+
+        // Hostile path containing wt.exe ';', ASCII/curly single quotes, $env, and %VAR%.
+        let hostile_dir =
+            "D:\\O'Brien\u{2018}\u{2019}\u{201A}\u{201B};new-tab cmd.exe;$env:TEMP;%TEMP%";
+        let hostile_plan = plan_terminal_launches(hostile_dir, Some(wt));
+        assert_eq!(hostile_plan.len(), 2);
+        assert!(hostile_plan
+            .iter()
+            .all(|s| s.program != Path::new(r"C:\Apps\wt.exe")));
+
+        let ps = &hostile_plan[0];
+        assert_eq!(ps.program, PathBuf::from("powershell.exe"));
         assert_eq!(
-            powershell_set_location_cmd(r"D:\O'Brien\$env:TEMP;whoami"),
-            r"Set-Location -LiteralPath 'D:\O''Brien\$env:TEMP;whoami'"
+            ps.args,
+            vec![
+                "-NoExit",
+                "-Command",
+                "Set-Location -LiteralPath $env:CUADISK_TARGET_DIR",
+            ]
         );
+        assert_eq!(ps.current_dir.as_deref(), Some(hostile_dir));
+        assert_eq!(ps.env, vec![("CUADISK_TARGET_DIR", hostile_dir.into())]);
+        assert!(ps.new_console);
+
+        let cmd = &hostile_plan[1];
+        assert_eq!(cmd.program, PathBuf::from("cmd.exe"));
+        assert_eq!(cmd.args, vec!["/K"]);
+        assert_eq!(cmd.current_dir.as_deref(), Some(hostile_dir));
+        assert!(cmd.env.is_empty());
+        assert!(cmd.new_console);
+    }
+
+    #[test]
+    fn recycle_bin_parsing_path_and_error_respect_max_path_boundary() {
+        let len_258 = format!(r"C:\{}", "a".repeat(255));
+        assert_eq!(len_258.encode_utf16().count(), 258);
+        let extended_258 = format!(r"\\?\{len_258}");
+        assert_eq!(recycle_parsing_path(&extended_258), len_258);
+
+        let len_259 = format!(r"C:\{}", "a".repeat(256));
+        assert_eq!(len_259.encode_utf16().count(), 259);
+        let err_259 = format_shell_item_error(&len_259, "E_FAIL");
+        assert_eq!(err_259, "failed to create shell item: E_FAIL");
+
+        let len_260 = format!(r"C:\{}", "a".repeat(257));
+        assert_eq!(len_260.encode_utf16().count(), 260);
+        let err_260 = format_shell_item_error(&len_260, "E_INVALIDARG");
+        assert!(err_260.contains("MAX_PATH"));
+        assert!(err_260.contains("259"));
+        assert!(err_260.contains("Permanent Delete"));
     }
 
     #[cfg(windows)]
