@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
-    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
-    deduplicate_hardlink_detailed, delete_paths, find_dev_artifacts, find_duplicates,
+    collect_duplicate_candidates, compute_charts as core_compute_charts,
+    compute_treemap as core_compute_treemap, deduplicate_hardlink_detailed, delete_paths,
+    find_dev_artifacts, find_duplicates_from_candidates,
     get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_tree_children as core_get_tree_children, list_drives, open_in_explorer, open_terminal_at,
@@ -1269,33 +1270,35 @@ pub async fn start_duplicate_scan(
     let min_bytes = min_size.unwrap_or(1024 * 1024);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let store = read_unpoison(&entry.store);
+        let candidates = {
+            let store = read_unpoison(&entry.store);
+            collect_duplicate_candidates(&store, NodeId(scope_node_id), min_bytes)
+        };
+        let mtime_map: HashMap<u32, i64> = candidates
+            .iter()
+            .map(|c| (c.node_id.0, c.mtime_secs))
+            .collect();
+
         let last_emit = Mutex::new((0u8, Instant::now() - PROGRESS_THROTTLE));
-        let groups = find_duplicates(
-            &store,
-            NodeId(scope_node_id),
-            min_bytes,
-            &worker_cancel,
-            |progress| {
-                let mut guard = last_emit.lock().unwrap_or_else(|e| e.into_inner());
-                let (last_stage, last_at) = *guard;
-                let is_edge = progress.stage != last_stage
-                    || progress.processed <= 1
-                    || progress.processed >= progress.total;
-                if is_edge || last_at.elapsed() >= PROGRESS_THROTTLE {
-                    *guard = (progress.stage, Instant::now());
-                    let _ = worker_app.emit(
-                        "dup:progress",
-                        DuplicateProgressEvent {
-                            scan_id: worker_scan_id.clone(),
-                            stage: progress.stage,
-                            processed: progress.processed,
-                            total: progress.total,
-                        },
-                    );
-                }
-            },
-        )?;
+        let groups = find_duplicates_from_candidates(candidates, &worker_cancel, |progress| {
+            let mut guard = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            let (last_stage, last_at) = *guard;
+            let is_edge = progress.stage != last_stage
+                || progress.processed <= 1
+                || progress.processed >= progress.total;
+            if is_edge || last_at.elapsed() >= PROGRESS_THROTTLE {
+                *guard = (progress.stage, Instant::now());
+                let _ = worker_app.emit(
+                    "dup:progress",
+                    DuplicateProgressEvent {
+                        scan_id: worker_scan_id.clone(),
+                        stage: progress.stage,
+                        processed: progress.processed,
+                        total: progress.total,
+                    },
+                );
+            }
+        })?;
 
         let dtos = groups
             .into_iter()
@@ -1306,13 +1309,7 @@ pub async fn start_duplicate_scan(
                 let modified_secs = g
                     .node_ids
                     .iter()
-                    .map(|&id| {
-                        if id.is_some() && id.index() < store.len() {
-                            store.node(id).mtime_secs
-                        } else {
-                            0
-                        }
-                    })
+                    .map(|id| mtime_map.get(&id.0).copied().unwrap_or(0))
                     .collect();
                 let node_ids = g.node_ids.into_iter().map(|id| id.0).collect();
                 DuplicateGroupDto {
@@ -1362,6 +1359,104 @@ pub async fn smart_select_duplicates(
     .map_err(|e| CoreError::Other(format!("smart select task failed: {e}")))?
 }
 
+struct ResolvedHardlinkGroup {
+    master_path: String,
+    dups: Vec<(u32, String)>,
+}
+
+fn resolve_hardlink_requests(
+    store: &ScanStore,
+    groups: Vec<HardlinkGroupRequest>,
+) -> (Vec<ResolvedHardlinkGroup>, Vec<(String, String)>, usize) {
+    let mut pre_errors: Vec<(String, String)> = Vec::new();
+    let mut resolved_groups: Vec<ResolvedHardlinkGroup> = Vec::new();
+    let mut total_dups: usize = 0;
+
+    let all_master_ids: HashSet<u32> = groups
+        .iter()
+        .filter(|req| !req.duplicate_node_ids.is_empty())
+        .map(|req| req.master_node_id)
+        .collect();
+    let mut seen_dup_ids: HashSet<u32> = HashSet::new();
+
+    let invalid_flags = NodeFlags::REPARSE | NodeFlags::SYMLINK | NodeFlags::CLOUD_OFFLINE;
+
+    for req in groups {
+        if req.duplicate_node_ids.is_empty() {
+            continue;
+        }
+        let master_id = NodeId(req.master_node_id);
+        if master_id.is_none() || master_id.index() >= store.len() {
+            pre_errors.push((
+                format!("node:{}", req.master_node_id),
+                "master node not found in scan store".into(),
+            ));
+            continue;
+        }
+        let master_node = store.node(master_id);
+        let master_path = store.node_path(master_id);
+        if !store.is_node_visible(master_id)
+            || master_node.is_dir()
+            || master_node.flags.intersects(invalid_flags)
+            || master_path.is_empty()
+        {
+            pre_errors.push((master_path, "master node is not a valid regular file".into()));
+            continue;
+        }
+
+        let mut dups = Vec::new();
+        for dup_raw in req.duplicate_node_ids {
+            if dup_raw == req.master_node_id {
+                pre_errors.push((
+                    master_path.clone(),
+                    "cannot hardlink a file to itself".into(),
+                ));
+                continue;
+            }
+            if all_master_ids.contains(&dup_raw) {
+                let path = if NodeId(dup_raw).index() < store.len() {
+                    store.node_path(NodeId(dup_raw))
+                } else {
+                    format!("node:{dup_raw}")
+                };
+                pre_errors.push((
+                    path,
+                    "cannot hardlink a master node as a duplicate".into(),
+                ));
+                continue;
+            }
+            if !seen_dup_ids.insert(dup_raw) {
+                continue;
+            }
+            let dup_id = NodeId(dup_raw);
+            if dup_id.is_none() || dup_id.index() >= store.len() {
+                pre_errors.push((
+                    format!("node:{dup_raw}"),
+                    "duplicate node not found in scan store".into(),
+                ));
+                continue;
+            }
+            let dup_node = store.node(dup_id);
+            let dup_path = store.node_path(dup_id);
+            if !store.is_node_visible(dup_id)
+                || dup_node.is_dir()
+                || dup_node.flags.intersects(invalid_flags)
+                || dup_path.is_empty()
+            {
+                pre_errors.push((dup_path, "duplicate node is not a valid regular file".into()));
+                continue;
+            }
+            dups.push((dup_raw, dup_path));
+        }
+        total_dups += dups.len();
+        if !dups.is_empty() {
+            resolved_groups.push(ResolvedHardlinkGroup { master_path, dups });
+        }
+    }
+
+    (resolved_groups, pre_errors, total_dups)
+}
+
 #[tauri::command]
 pub async fn dedup_hardlink(
     app: AppHandle,
@@ -1371,79 +1466,10 @@ pub async fn dedup_hardlink(
 ) -> CoreResult<DedupHardlinkResult> {
     let entry = state.get_scan(&scan_id)?;
 
-    struct ResolvedGroup {
-        master_path: String,
-        dups: Vec<(u32, String)>,
-    }
-
-    let mut pre_errors: Vec<(String, String)> = Vec::new();
-    let mut resolved_groups: Vec<ResolvedGroup> = Vec::new();
-    let mut total_dups: usize = 0;
-
-    {
+    let (resolved_groups, mut pre_errors, total_dups) = {
         let store = read_unpoison(&entry.store);
-        let mut seen_dup_ids: HashSet<u32> = HashSet::new();
-        for req in groups {
-            if req.duplicate_node_ids.is_empty() {
-                continue;
-            }
-            let master_id = NodeId(req.master_node_id);
-            if master_id.is_none() || master_id.index() >= store.len() {
-                pre_errors.push((
-                    format!("node:{}", req.master_node_id),
-                    "master node not found in scan store".into(),
-                ));
-                continue;
-            }
-            let master_node = store.node(master_id);
-            let master_path = store.node_path(master_id);
-            if !store.is_node_visible(master_id)
-                || master_node.is_dir()
-                || master_node.flags.intersects(NodeFlags::REPARSE | NodeFlags::SYMLINK)
-                || master_path.is_empty()
-            {
-                pre_errors.push((master_path, "master node is not a valid regular file".into()));
-                continue;
-            }
-
-            let mut dups = Vec::new();
-            for dup_raw in req.duplicate_node_ids {
-                if !seen_dup_ids.insert(dup_raw) {
-                    continue;
-                }
-                if dup_raw == req.master_node_id {
-                    pre_errors.push((
-                        master_path.clone(),
-                        "cannot hardlink a file to itself".into(),
-                    ));
-                    continue;
-                }
-                let dup_id = NodeId(dup_raw);
-                if dup_id.is_none() || dup_id.index() >= store.len() {
-                    pre_errors.push((
-                        format!("node:{dup_raw}"),
-                        "duplicate node not found in scan store".into(),
-                    ));
-                    continue;
-                }
-                let dup_node = store.node(dup_id);
-                let dup_path = store.node_path(dup_id);
-                if !store.is_node_visible(dup_id)
-                    || dup_node.is_dir()
-                    || dup_node.flags.intersects(NodeFlags::REPARSE | NodeFlags::SYMLINK)
-                    || dup_path.is_empty()
-                {
-                    pre_errors.push((dup_path, "duplicate node is not a valid regular file".into()));
-                    continue;
-                }
-                dups.push((dup_raw, dup_path));
-            }
-            total_dups += dups.len();
-            if !dups.is_empty() {
-                resolved_groups.push(ResolvedGroup { master_path, dups });
-            }
-        }
-    }
+        resolve_hardlink_requests(&store, groups)
+    };
 
     if resolved_groups.is_empty() {
         let store = read_unpoison(&entry.store);
@@ -1754,5 +1780,122 @@ mod tests {
         splice_branch_into_store(&mut store, proj, &branch).unwrap();
         assert_eq!(store.node(root).logical_size, 2550);
         assert_eq!(store.effective_sizes(root).0, 2000);
+    }
+
+    #[test]
+    fn duplicate_hashing_runs_lock_free_after_candidate_snapshot() {
+        let base = std::env::temp_dir().join(format!("cuadisk-dup-lockfree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let a = base.join("a.bin");
+        let b = base.join("b.bin");
+        let payload = vec![11u8; 16_384];
+        std::fs::write(&a, &payload).unwrap();
+        std::fs::write(&b, &payload).unwrap();
+
+        let opts = ScanOptions {
+            targets: vec![base.to_string_lossy().into_owned()],
+            prefer_mft: false,
+            exclude_patterns: Vec::new(),
+        };
+        let store = scan_targets(&opts, &ScanCancelToken::new(), |_| {}).unwrap();
+        let lock = Arc::new(RwLock::new(store));
+
+        // Acquire read lock ONLY to snapshot candidates, then drop immediately.
+        let candidates = {
+            let guard = read_unpoison(&lock);
+            collect_duplicate_candidates(&guard, guard.root_id(), 0)
+        };
+        assert_eq!(candidates.len(), 2);
+
+        // Acquiring an exclusive write lock while hashing proves no store lock is held during Stages 2-3.
+        let mut _write_guard = lock.try_write().expect("store lock must be released before hashing");
+        let groups =
+            find_duplicates_from_candidates(candidates, &ScanCancelToken::new(), |_| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].node_ids.len(), 2);
+    }
+
+    #[test]
+    fn resolve_hardlink_requests_rejects_master_in_duplicates_and_cloud_offline() {
+        let mut store = build_fixture_store();
+        let root = store.root_id();
+        let proj = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "proj")
+            .unwrap();
+        let a_id = store
+            .children_of(proj)
+            .find(|&id| store.name(id) == "a.bin")
+            .unwrap();
+        let b_id = store
+            .children_of(proj)
+            .find(|&id| store.name(id) == "b.tmp")
+            .unwrap();
+        let cloud_dup_id = store.add_node(
+            proj,
+            "onedrive_dup.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            1000,
+            0,
+            120,
+            120,
+            120,
+            98,
+        );
+        let cloud_master_id = store.add_node(
+            proj,
+            "onedrive_master.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            1000,
+            0,
+            120,
+            120,
+            120,
+            99,
+        );
+        let other = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "other")
+            .unwrap();
+        let c_id = store
+            .children_of(other)
+            .find(|&id| store.name(id) == "keep.txt")
+            .unwrap();
+
+        let (resolved, errors, total) = resolve_hardlink_requests(
+            &store,
+            vec![
+                HardlinkGroupRequest {
+                    master_node_id: a_id.0,
+                    duplicate_node_ids: vec![a_id.0, b_id.0, cloud_dup_id.0],
+                },
+                HardlinkGroupRequest {
+                    master_node_id: c_id.0,
+                    duplicate_node_ids: vec![a_id.0],
+                },
+                HardlinkGroupRequest {
+                    master_node_id: cloud_master_id.0,
+                    duplicate_node_ids: vec![b_id.0],
+                },
+            ],
+        );
+
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(total, 1);
+        assert_eq!(resolved[0].dups.len(), 1);
+        assert_eq!(resolved[0].dups[0].0, b_id.0);
+        assert_eq!(errors.len(), 4);
+        assert!(errors[0].1.contains("itself"));
+        assert!(errors[1].1.contains("not a valid regular file"));
+        assert!(errors[2].1.contains("master"));
+        assert!(errors[3].1.contains("not a valid regular file"));
+
+        // Master node must never be marked HARDLINK_DEDUPED.
+        store.mark_hardlink_deduped(b_id);
+        assert!(!store.node(a_id).flags.contains(NodeFlags::HARDLINK_DEDUPED));
+        assert!(store.node(b_id).flags.contains(NodeFlags::HARDLINK_DEDUPED));
     }
 }

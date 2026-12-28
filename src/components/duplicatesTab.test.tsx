@@ -180,8 +180,12 @@ describe("Task 12: DuplicatesTab", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /copy_a\.bin/i }));
     fireEvent.click(screen.getByRole("checkbox", { name: /copy_b\.bin/i }));
 
-    // Hardlink deduplicate must be disabled when all copies of a group are checked
-    expect(screen.getByRole("button", { name: /hardlink deduplicate/i })).toBeDisabled();
+    // Hardlink deduplicate must NOT proceed when all copies of a group are checked, and must name the group
+    fireEvent.click(screen.getByRole("button", { name: /hardlink deduplicate/i }));
+    expect(ipc.dedupHardlink).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/#a1b2c3d4e5f6/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/copy_a\.bin/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/copy_b\.bin/i);
 
     // Clicking Recycle Bin must NOT delete directly — must show warning modal
     fireEvent.click(screen.getByRole("button", { name: /recycle bin/i }));
@@ -248,6 +252,93 @@ describe("Task 12: DuplicatesTab", () => {
 
     rejectScan(new Error("operation cancelled"));
     expect(await screen.findByText(/duplicate scan cancelled/i)).toBeInTheDocument();
+  });
+
+  it("cancels an active duplicate scan on unmount and scope change", async () => {
+    vi.mocked(ipc.startDuplicateScan).mockImplementation(() => new Promise(() => {}));
+
+    const { rerender, unmount } = render(
+      <DuplicatesTab
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        scopeNodeId={0}
+        rootId={0}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^scan$/i }));
+    await screen.findByRole("button", { name: /^stop$/i });
+
+    // Changing scope cancels the previous in-flight scan
+    rerender(
+      <DuplicatesTab
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        scopeNodeId={5}
+        rootId={0}
+      />,
+    );
+    expect(ipc.cancelDuplicateScan).toHaveBeenCalledTimes(1);
+    expect(ipc.cancelDuplicateScan).toHaveBeenLastCalledWith(SUMMARY.scanId);
+
+    // Starting a new scan and unmounting also cancels it
+    fireEvent.click(screen.getByRole("button", { name: /^scan$/i }));
+    await screen.findByRole("button", { name: /^stop$/i });
+    unmount();
+    expect(ipc.cancelDuplicateScan).toHaveBeenCalledTimes(2);
+    expect(ipc.cancelDuplicateScan).toHaveBeenLastCalledWith(SUMMARY.scanId);
+  });
+
+  it("refuses to silently skip an all-checked group on Hardlink Deduplicate even when another group is valid", async () => {
+    const group2: DuplicateGroupDto = {
+      hashHex: "f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5f0e1d2c3b4a5f0e1",
+      fileSize: 5 * 1024 * 1024,
+      wastedBytes: 5 * 1024 * 1024,
+      nodeIds: [21, 22],
+      paths: ["D:\\Files\\doc_1.pdf", "D:\\Files\\doc_2.pdf"],
+      modifiedSecs: [1_730_000_000, 1_731_000_000],
+    };
+    vi.mocked(ipc.startDuplicateScan).mockResolvedValue([GROUP_1, group2]);
+
+    render(
+      <DuplicatesTab
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        scopeNodeId={0}
+        rootId={0}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^scan$/i }));
+    await screen.findByText("D:\\Files\\copy_a.bin");
+
+    // Check ALL copies of GROUP_1, and only ONE copy of group2 (valid)
+    fireEvent.click(screen.getByRole("checkbox", { name: /copy_a\.bin/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /copy_b\.bin/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /doc_2\.pdf/i }));
+
+    fireEvent.click(screen.getByRole("button", { name: /hardlink deduplicate/i }));
+    expect(ipc.dedupHardlink).not.toHaveBeenCalled();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/#a1b2c3d4e5f6/i);
+    expect(alert).toHaveTextContent(/copy_a\.bin/i);
+    expect(alert).toHaveTextContent(/copy_b\.bin/i);
+    expect(alert).not.toHaveTextContent(/#f0e1d2c3b4a5/i);
+    expect(useAppStore.getState().toastError).toMatch(/#a1b2c3d4e5f6/i);
+
+    // Unchecking copy_a.bin resolves the block and allows hardlinking both groups
+    fireEvent.click(screen.getByRole("checkbox", { name: /copy_a\.bin/i }));
+    fireEvent.click(screen.getByRole("button", { name: /hardlink deduplicate/i }));
+    await waitFor(() => {
+      expect(ipc.dedupHardlink).toHaveBeenCalledWith({
+        scanId: SUMMARY.scanId,
+        groups: [
+          { masterNodeId: 11, duplicateNodeIds: [12] },
+          { masterNodeId: 21, duplicateNodeIds: [22] },
+        ],
+      });
+    });
   });
 
   it("blocks Permanent Delete of all copies until confirmed, and uses normal modal when >=1 copy stays", async () => {

@@ -11,7 +11,8 @@ pub mod sweeper;
 
 pub use drives::{list_drives, DriveInfo};
 pub use duplicates::{
-    deduplicate_hardlink, deduplicate_hardlink_detailed, find_duplicates, smart_select,
+    collect_duplicate_candidates, deduplicate_hardlink, deduplicate_hardlink_detailed,
+    find_duplicates, find_duplicates_from_candidates, smart_select, DuplicateCandidate,
     DuplicateGroup, DuplicateProgress, HardlinkBatchOutcome, SmartSelectRule,
 };
 pub use file_ops::{

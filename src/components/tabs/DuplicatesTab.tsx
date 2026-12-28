@@ -208,9 +208,9 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
   const [allCopiesModalMode, setAllCopiesModalMode] = useState<DeleteMode | null>(null);
 
   const scanGenRef = useRef(0);
+  const isScanningRef = useRef(false);
 
   useEffect(() => {
-    scanGenRef.current += 1;
     setGroups([]);
     setHasScanned(false);
     setScanning(false);
@@ -219,6 +219,13 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
     setStatusNotice(null);
     setPendingPermanent(null);
     setAllCopiesModalMode(null);
+    return () => {
+      scanGenRef.current += 1;
+      if (isScanningRef.current) {
+        isScanningRef.current = false;
+        void cancelDuplicateScan(scanId).catch(() => {});
+      }
+    };
   }, [scanId, scopeNodeId]);
 
   useEffect(() => {
@@ -245,6 +252,7 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
   const handleScan = useCallback(async () => {
     const gen = ++scanGenRef.current;
     const minSize = parseMinSizeBytes(minSizeText, minSizeUnit);
+    isScanningRef.current = true;
     setScanning(true);
     setStatusNotice(null);
     setProgress({ scanId, stage: 1, processed: 0, total: 0 });
@@ -268,6 +276,7 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       }
     } finally {
       if (gen === scanGenRef.current) {
+        isScanningRef.current = false;
         setScanning(false);
         setProgress(null);
       }
@@ -460,13 +469,25 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
     }
   };
 
+  const formatGroupNames = useCallback((items: DuplicateGroupDto[]) => {
+    return items
+      .map((g) => `#${g.hashHex.slice(0, 12)} (${g.paths.map((p) => p.split(/[/\\]/).pop() || p).join(", ")})`)
+      .join("; ");
+  }, []);
+
   const handleHardlinkDedup = useCallback(async () => {
-    if (
-      summaryStats.hardlinkGroups.length === 0 ||
-      summaryStats.fullySelectedGroups.length > 0 ||
-      busyOp ||
-      scanning
-    ) {
+    if (summaryStats.selectedCount === 0 || busyOp || scanning) {
+      return;
+    }
+    if (summaryStats.fullySelectedGroups.length > 0) {
+      const msg = t(useAppStore.getState().locale, "dup.hardlinkBlockedAllGroups", {
+        groups: formatGroupNames(summaryStats.fullySelectedGroups),
+      });
+      setStatusNotice(msg);
+      useAppStore.getState().setToastError(msg);
+      return;
+    }
+    if (summaryStats.hardlinkGroups.length === 0) {
       return;
     }
     setBusyOp(true);
@@ -505,11 +526,13 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
     }
   }, [
     busyOp,
+    formatGroupNames,
     pruneRemovedNodes,
     scanId,
     scanning,
-    summaryStats.fullySelectedGroups.length,
+    summaryStats.fullySelectedGroups,
     summaryStats.hardlinkGroups,
+    summaryStats.selectedCount,
     tabId,
     unit,
   ]);
@@ -699,15 +722,12 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
             style={{ height: 22, fontSize: 11 }}
             title={
               summaryStats.fullySelectedGroups.length > 0
-                ? t(locale, "dup.hardlinkBlockedAll")
+                ? t(locale, "dup.hardlinkBlockedAllGroups", {
+                    groups: formatGroupNames(summaryStats.fullySelectedGroups),
+                  })
                 : t(locale, "dup.actionHardlink")
             }
-            disabled={
-              summaryStats.hardlinkGroups.length === 0 ||
-              summaryStats.fullySelectedGroups.length > 0 ||
-              busyOp ||
-              scanning
-            }
+            disabled={summaryStats.selectedCount === 0 || busyOp || scanning}
             onClick={() => void handleHardlinkDedup()}
           >
             <Link2 size={11} />
@@ -789,6 +809,7 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       {/* Warning banner when all copies in any group are checked */}
       {summaryStats.fullySelectedGroups.length > 0 && (
         <div
+          role="alert"
           className="px-3 py-1.5 flex items-center gap-2 text-[11px]"
           style={{
             background: "rgba(232, 72, 85, 0.12)",
@@ -797,7 +818,11 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
           }}
         >
           <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-          <span>{t(locale, "dup.hardlinkBlockedAll")}</span>
+          <span>
+            {t(locale, "dup.hardlinkBlockedAllGroups", {
+              groups: formatGroupNames(summaryStats.fullySelectedGroups),
+            })}
+          </span>
         </div>
       )}
 

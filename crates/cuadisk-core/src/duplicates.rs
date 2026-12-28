@@ -53,11 +53,12 @@ pub struct HardlinkBatchOutcome {
     pub already_linked_paths: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-struct Candidate {
-    node_id: NodeId,
-    path: String,
-    file_size: u64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateCandidate {
+    pub node_id: NodeId,
+    pub path: String,
+    pub file_size: u64,
+    pub mtime_secs: i64,
 }
 
 fn normalize_path_cmp(raw: &str) -> String {
@@ -99,17 +100,13 @@ fn emit_throttled(
     }
 }
 
-fn collect_candidates(
+pub fn collect_duplicate_candidates(
     store: &ScanStore,
     scope: NodeId,
     min_size: u64,
-    cancel: &ScanCancelToken,
-) -> CoreResult<(HashMap<u64, Vec<Candidate>>, usize)> {
+) -> Vec<DuplicateCandidate> {
     if scope.is_none() || scope.index() >= store.len() {
-        return Ok((HashMap::new(), 0));
-    }
-    if cancel.is_cancelled() {
-        return Err(CoreError::Cancelled);
+        return Vec::new();
     }
 
     let root = store.root_id();
@@ -121,15 +118,11 @@ fn collect_candidates(
         | NodeFlags::HARDLINK_DEDUPED
         | NodeFlags::TOMBSTONED;
 
-    let mut buckets: HashMap<u64, Vec<Candidate>> = HashMap::new();
+    let mut candidates: Vec<DuplicateCandidate> = Vec::new();
     let mut seen_hardlinks: HashSet<(String, u64)> = HashSet::new();
-    let mut scanned_files: usize = 0;
 
     let mut stack = vec![scope];
     while let Some(id) = stack.pop() {
-        if cancel.is_cancelled() {
-            return Err(CoreError::Cancelled);
-        }
         if !store.is_node_visible(id) {
             continue;
         }
@@ -151,7 +144,6 @@ fn collect_candidates(
             continue;
         }
 
-        scanned_files += 1;
         let path = store.node_path(id);
         if path.is_empty() {
             continue;
@@ -168,15 +160,15 @@ fn collect_candidates(
             }
         }
 
-        buckets.entry(node.logical_size).or_default().push(Candidate {
+        candidates.push(DuplicateCandidate {
             node_id: id,
             path,
             file_size: node.logical_size,
+            mtime_secs: node.mtime_secs,
         });
     }
 
-    buckets.retain(|_, list| list.len() >= 2);
-    Ok((buckets, scanned_files))
+    candidates
 }
 
 fn partial_blake3(path: &Path, expected_size: u64, cancel: &ScanCancelToken) -> Option<[u8; 32]> {
@@ -272,9 +264,34 @@ pub fn find_duplicates(
     cancel: &ScanCancelToken,
     on_progress: impl Fn(DuplicateProgress) + Sync,
 ) -> CoreResult<Vec<DuplicateGroup>> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let candidates = collect_duplicate_candidates(store, scope, min_size);
+    find_duplicates_from_candidates(candidates, cancel, on_progress)
+}
+
+pub fn find_duplicates_from_candidates(
+    candidates: Vec<DuplicateCandidate>,
+    cancel: &ScanCancelToken,
+    on_progress: impl Fn(DuplicateProgress) + Sync,
+) -> CoreResult<Vec<DuplicateGroup>> {
+    if cancel.is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
     // Stage 1: Group candidate files by exact logical_size.
-    let (size_buckets, scanned_files) = collect_candidates(store, scope, min_size, cancel)?;
-    let stage2_candidates: Vec<Candidate> = size_buckets.into_values().flatten().collect();
+    let scanned_files = candidates.len();
+    let mut size_buckets: HashMap<u64, Vec<DuplicateCandidate>> = HashMap::new();
+    for cand in candidates {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        size_buckets.entry(cand.file_size).or_default().push(cand);
+    }
+    size_buckets.retain(|_, list| list.len() >= 2);
+
+    let stage2_candidates: Vec<DuplicateCandidate> = size_buckets.into_values().flatten().collect();
     on_progress(DuplicateProgress {
         stage: 1,
         processed: stage2_candidates.len(),
@@ -291,7 +308,7 @@ pub fn find_duplicates(
     // Stage 2: Parallel partial BLAKE3 hash (first 4 KB + last 4 KB, or full file if <= 8 KB).
     let stage2_total = stage2_candidates.len();
     let stage2_done = AtomicUsize::new(0);
-    let stage2_results: Vec<Option<(Candidate, [u8; 32])>> = stage2_candidates
+    let stage2_results: Vec<Option<(DuplicateCandidate, [u8; 32])>> = stage2_candidates
         .into_par_iter()
         .map(|cand| {
             let hash = partial_blake3(Path::new(&cand.path), cand.file_size, cancel);
@@ -305,7 +322,7 @@ pub fn find_duplicates(
         return Err(CoreError::Cancelled);
     }
 
-    let mut partial_buckets: HashMap<(u64, [u8; 32]), Vec<Candidate>> = HashMap::new();
+    let mut partial_buckets: HashMap<(u64, [u8; 32]), Vec<DuplicateCandidate>> = HashMap::new();
     for item in stage2_results.into_iter().flatten() {
         let key = (item.0.file_size, item.1);
         partial_buckets.entry(key).or_default().push(item.0);
@@ -320,8 +337,8 @@ pub fn find_duplicates(
     // Files <= 8 KB already have their complete BLAKE3 digest from Stage 2.
     let stage3_total: usize = partial_buckets.values().map(Vec::len).sum();
     let stage3_done = AtomicUsize::new(0);
-    let mut full_buckets: HashMap<(u64, [u8; 32]), Vec<Candidate>> = HashMap::new();
-    let mut large_candidates: Vec<Candidate> = Vec::new();
+    let mut full_buckets: HashMap<(u64, [u8; 32]), Vec<DuplicateCandidate>> = HashMap::new();
+    let mut large_candidates: Vec<DuplicateCandidate> = Vec::new();
 
     for ((file_size, partial_hash), cands) in partial_buckets {
         if file_size <= PARTIAL_FULL_THRESHOLD {
@@ -339,7 +356,7 @@ pub fn find_duplicates(
     }
 
     if !large_candidates.is_empty() {
-        let stage3_results: Vec<Option<(Candidate, [u8; 32])>> = large_candidates
+        let stage3_results: Vec<Option<(DuplicateCandidate, [u8; 32])>> = large_candidates
             .into_par_iter()
             .map(|cand| {
                 let hash = full_blake3(Path::new(&cand.path), Some(cand.file_size), cancel);
@@ -503,11 +520,11 @@ enum HardlinkCheck {
 }
 
 fn validate_hardlink_pair(master: FileIdentity, dup: FileIdentity) -> HardlinkCheck {
-    if master.is_dir || dup.is_dir {
-        return HardlinkCheck::IsDirectory;
-    }
     if master.is_reparse || dup.is_reparse {
         return HardlinkCheck::IsReparsePoint;
+    }
+    if master.is_dir || dup.is_dir {
+        return HardlinkCheck::IsDirectory;
     }
     if master.volume_serial != dup.volume_serial {
         return HardlinkCheck::CrossVolume {
@@ -560,12 +577,13 @@ mod win32_dedup {
     use std::sync::atomic::Ordering;
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, CreateHardLinkW, DeleteFileW, GetFileInformationByHandle, ReplaceFileW,
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING, REPLACEFILE_IGNORE_MERGE_ERRORS,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        REPLACEFILE_IGNORE_MERGE_ERRORS,
     };
 
     use super::{
@@ -612,17 +630,21 @@ mod win32_dedup {
         }
     }
 
-    fn query_file_identity(path: &Path) -> Result<(FileIdentity, OwnedHandle), String> {
+    fn query_file_identity(
+        path: &Path,
+        desired_access: u32,
+        share_mode: FILE_SHARE_MODE,
+    ) -> Result<(FileIdentity, OwnedHandle), String> {
         let ext = to_extended_path(path);
         let wide = to_wide_null(&ext);
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
-                FILE_READ_ATTRIBUTES.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                desired_access,
+                share_mode,
                 None,
                 OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
                 None,
             )
         }
@@ -681,7 +703,12 @@ mod win32_dedup {
         let master_wide = to_wide_null(&master_ext);
         let master_norm = normalize_path_cmp(master_path);
 
-        let (master_id, _master_handle) = match query_file_identity(&master_ext) {
+        // Inspect master without following reparse points first.
+        let (master_id, master_attr_handle) = match query_file_identity(
+            &master_ext,
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ,
+        ) {
             Ok(pair) => pair,
             Err(err) => {
                 for dup in duplicate_paths {
@@ -693,16 +720,8 @@ mod win32_dedup {
                 return outcome;
             }
         };
+        drop(master_attr_handle);
 
-        if master_id.is_dir {
-            for dup in duplicate_paths {
-                outcome
-                    .report
-                    .errors
-                    .push((dup.clone(), "master path is a directory".into()));
-            }
-            return outcome;
-        }
         if master_id.is_reparse {
             for dup in duplicate_paths {
                 outcome
@@ -712,6 +731,42 @@ mod win32_dedup {
             }
             return outcome;
         }
+        if master_id.is_dir {
+            for dup in duplicate_paths {
+                outcome
+                    .report
+                    .errors
+                    .push((dup.clone(), "master path is a directory".into()));
+            }
+            return outcome;
+        }
+
+        // Hold a FILE_SHARE_READ-only GENERIC_READ handle on master while hashing and creating
+        // temp hardlinks so another process cannot mutate or replace master mid-dedup (TOCTOU guard).
+        let (master_locked_id, master_handle) =
+            match query_file_identity(&master_ext, GENERIC_READ.0, FILE_SHARE_READ) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for dup in duplicate_paths {
+                        outcome
+                            .report
+                            .errors
+                            .push((dup.clone(), format!("master unavailable for read lock: {err}")));
+                    }
+                    return outcome;
+                }
+            };
+        if master_locked_id.is_reparse || master_locked_id.is_dir {
+            for dup in duplicate_paths {
+                outcome
+                    .report
+                    .errors
+                    .push((dup.clone(), "master path changed to a reparse point or directory".into()));
+            }
+            return outcome;
+        }
+        let master_id = master_locked_id;
+        let mut master_guard = Some(master_handle);
 
         let cancel = ScanCancelToken::new();
         let Some(master_hash) = full_blake3(&master_ext, Some(master_id.file_size), &cancel) else {
@@ -724,7 +779,7 @@ mod win32_dedup {
             return outcome;
         };
 
-        for dup_path in duplicate_paths {
+        for (idx, dup_path) in duplicate_paths.iter().enumerate() {
             let dup_norm = normalize_path_cmp(dup_path);
             if dup_norm.is_empty() {
                 outcome
@@ -742,7 +797,11 @@ mod win32_dedup {
             }
 
             let dup_ext = to_extended_path(Path::new(dup_path));
-            let (dup_id, dup_info_handle) = match query_file_identity(&dup_ext) {
+            let (dup_id, dup_info_handle) = match query_file_identity(
+                &dup_ext,
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ) {
                 Ok(pair) => pair,
                 Err(err) => {
                     outcome.report.errors.push((dup_path.clone(), err));
@@ -837,6 +896,11 @@ mod win32_dedup {
             };
             let dup_wide = to_wide_null(&dup_ext);
 
+            // ReplaceFileW needs DELETE/WRITE share on the replacement hardlink (same MFT record
+            // as master), so temporarily release the FILE_SHARE_READ-only guard only for the atomic
+            // swap, then immediately re-acquire and verify master identity before continuing.
+            drop(master_guard.take());
+
             let replace_res = unsafe {
                 ReplaceFileW(
                     PCWSTR(dup_wide.as_ptr()),
@@ -867,6 +931,38 @@ mod win32_dedup {
                         dup_path.clone(),
                         format!("ReplaceFileW failed (original preserved): {err}"),
                     ));
+                }
+            }
+
+            if idx + 1 < duplicate_paths.len() {
+                match query_file_identity(&master_ext, GENERIC_READ.0, FILE_SHARE_READ) {
+                    Ok((recheck_id, reacquired))
+                        if recheck_id.volume_serial == master_id.volume_serial
+                            && recheck_id.file_index == master_id.file_index
+                            && !recheck_id.is_reparse
+                            && !recheck_id.is_dir =>
+                    {
+                        master_guard = Some(reacquired);
+                    }
+                    Ok(_) => {
+                        for rem in &duplicate_paths[idx + 1..] {
+                            outcome.report.errors.push((
+                                rem.clone(),
+                                "master file changed during deduplication; aborted remaining items"
+                                    .into(),
+                            ));
+                        }
+                        break;
+                    }
+                    Err(err) => {
+                        for rem in &duplicate_paths[idx + 1..] {
+                            outcome.report.errors.push((
+                                rem.clone(),
+                                format!("master unavailable for read lock: {err}"),
+                            ));
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -1338,5 +1434,59 @@ mod tests {
             ..d_same_idx
         };
         assert_eq!(validate_hardlink_pair(m, d_dir), HardlinkCheck::IsDirectory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deduplicate_hardlink_rejects_real_ntfs_junction_reparse_point() {
+        let tmp = tempfile::tempdir().unwrap();
+        let master = tmp.path().join("master.bin");
+        let target_dir = tmp.path().join("target_dir");
+        let target_file = target_dir.join("inside.bin");
+        let junction = tmp.path().join("junction_link");
+        std::fs::write(&master, vec![9u8; 4096]).unwrap();
+        std::fs::create_dir(&target_dir).unwrap();
+        std::fs::write(&target_file, vec![9u8; 4096]).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J failed");
+
+        // Reject junction as duplicate without touching target_dir or inside.bin.
+        let as_dup = deduplicate_hardlink(
+            &master.to_string_lossy(),
+            &[junction.to_string_lossy().into_owned()],
+        );
+        assert_eq!(as_dup.succeeded, 0);
+        assert_eq!(as_dup.errors.len(), 1);
+        assert!(
+            as_dup.errors[0].1.to_lowercase().contains("reparse"),
+            "expected reparse point error, got: {:?}",
+            as_dup.errors
+        );
+        assert!(target_dir.exists());
+        assert_eq!(std::fs::read(&target_file).unwrap(), vec![9u8; 4096]);
+
+        // Reject junction as master as well.
+        let as_master = deduplicate_hardlink(
+            &junction.to_string_lossy(),
+            &[master.to_string_lossy().into_owned()],
+        );
+        assert_eq!(as_master.succeeded, 0);
+        assert_eq!(as_master.errors.len(), 1);
+        assert!(
+            as_master.errors[0].1.to_lowercase().contains("reparse"),
+            "expected reparse point error, got: {:?}",
+            as_master.errors
+        );
+        assert_eq!(std::fs::read(&master).unwrap(), vec![9u8; 4096]);
     }
 }
