@@ -17,6 +17,7 @@ import type {
   FilterSpec,
   HardlinkGroupRequest,
   NodeRowDto,
+  OpenSnapshotTabResult,
   OpsProgressEvent,
   OwnerBucketDto,
   OwnerProgressEvent,
@@ -27,6 +28,8 @@ import type {
   SearchPreset,
   SizeMode,
   SmartSelectRule,
+  SnapshotCompareResult,
+  SnapshotMeta,
   SortColumn,
   SortDir,
   StructureMode,
@@ -56,6 +59,16 @@ export function pickSaveFile(
 ): Promise<string | null> {
   return invoke<string | null>("pick_save_file", {
     defaultName,
+    filterName,
+    filterExt,
+  });
+}
+
+export function pickOpenFile(
+  filterName = "cuadisk Snapshot",
+  filterExt = "cdsnap",
+): Promise<string | null> {
+  return invoke<string | null>("pick_open_file", {
     filterName,
     filterExt,
   });
@@ -285,6 +298,32 @@ export function openTerminal(path: string): Promise<void> {
 
 export function showProperties(path: string): Promise<void> {
   return invoke<void>("show_properties", { path });
+}
+
+export function saveSnapshot(
+  scanId: string,
+  destPath: string,
+  includeAllFiles: boolean,
+): Promise<SnapshotMeta> {
+  return invoke<SnapshotMeta>("save_snapshot_cmd", {
+    scanId,
+    destPath,
+    includeAllFiles,
+  });
+}
+
+export function openSnapshotTab(path: string): Promise<OpenSnapshotTabResult> {
+  return invoke<OpenSnapshotTabResult>("open_snapshot_tab", { path });
+}
+
+export function compareSnapshot(
+  baselinePath: string,
+  currentScanId: string,
+): Promise<SnapshotCompareResult> {
+  return invoke<SnapshotCompareResult>("compare_snapshot_cmd", {
+    baselinePath,
+    currentScanId,
+  });
 }
 
 export function onScanProgress(

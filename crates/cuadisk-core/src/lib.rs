@@ -7,6 +7,7 @@ pub mod filter;
 pub mod owners;
 pub mod query;
 pub mod scanner;
+pub mod snapshot;
 pub mod store;
 pub mod sweeper;
 
@@ -34,6 +35,11 @@ pub use query::{
 };
 pub use scanner::{
     scan_targets, to_extended_path, ScanCancelToken, ScanOptions, ScanProgress, TopChildPreview,
+};
+pub use snapshot::{
+    compare_stores, load_snapshot, prepare_snapshot, save_snapshot, write_prepared_snapshot,
+    DiffStatus, FolderDeltaDto, SnapshotDiff, SnapshotMeta, COMPACT_MIN_FILE_BYTES,
+    SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
 pub use store::{ExtensionId, ExtensionTable, NameSpan, Node, NodeFlags, NodeId, ScanMode, ScanStore};
 pub use sweeper::{find_dev_artifacts, DevArtifactDto};

@@ -5,10 +5,12 @@ import {
   Download,
   Filter,
   FolderOpen,
+  GitCompare,
   HardDrive,
   Moon,
   Play,
   RotateCw,
+  Save,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -23,10 +25,19 @@ import {
   type NodeKindFilter,
   type SizeUnitOption,
 } from "../lib/filter";
-import { buildTabLabel, formatBytes } from "../lib/format";
+import { buildTabLabel, formatBytes, formatDate } from "../lib/format";
 import { t } from "../lib/i18n";
+import {
+  compareSnapshot,
+  isTauriRuntime,
+  openSnapshotTab,
+  pickOpenFile,
+  pickSaveFile,
+  saveSnapshot,
+} from "../lib/ipc";
 import { getActiveTab, useAppStore } from "../store/appStore";
-import type { FilterSpec, UnitMode } from "../types/api";
+import type { FilterSpec, FolderDeltaDto, UnitMode } from "../types/api";
+import { formatDeltaBytes, formatDeltaCount } from "./gridHelpers";
 
 export interface ToolbarProps {
   onScan: (targets?: string[]) => void;
@@ -90,6 +101,14 @@ export function Toolbar({
   const advMinSizeId = useId();
   const advRegexId = useId();
 
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
+  const [includeAllFiles, setIncludeAllFiles] = useState(false);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [topChangesOpen, setTopChangesOpen] = useState(false);
+  const snapshotRef = useRef<HTMLDivElement>(null);
+  const topChangesRef = useRef<HTMLDivElement>(null);
+  const snapshotIncludeAllId = useId();
+
   useEffect(() => {
     if (dropdownOpenSignal > 0) {
       setDropdownOpen(true);
@@ -137,10 +156,52 @@ export function Toolbar({
   }, [advOpen]);
 
   const isScanning = activeTab?.status === "scanning";
-  const canRescan = Boolean(activeTab && activeTab.status !== "scanning");
+  const canRescan = Boolean(activeTab && activeTab.status !== "scanning" && !activeTab.isSnapshot);
   const canScan = selectedTargets.length > 0;
   const canFilter = Boolean(activeTab && activeTab.status === "ready" && onApplyFilter);
+  const canSnapshotAction = Boolean(activeTab && activeTab.status === "ready");
+  const compareResult = activeTab?.compareResult ?? null;
   const filterActive = Boolean(activeTab?.summary?.hasFilter || activeTab?.activeFilter);
+
+  useEffect(() => {
+    if (!snapshotOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (snapshotRef.current && !snapshotRef.current.contains(e.target as Node)) {
+        setSnapshotOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setSnapshotOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [snapshotOpen]);
+
+  useEffect(() => {
+    if (!topChangesOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (topChangesRef.current && !topChangesRef.current.contains(e.target as Node)) {
+        setTopChangesOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setTopChangesOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [topChangesOpen]);
 
   useEffect(() => {
     if (prevFilterActiveRef.current && !filterActive) {
@@ -155,7 +216,78 @@ export function Toolbar({
 
   useEffect(() => {
     setAdvOpen(false);
+    setSnapshotOpen(false);
+    setTopChangesOpen(false);
   }, [activeTab?.id]);
+
+  const handleSaveSnapshot = async () => {
+    if (!activeTab || !canSnapshotAction || snapshotBusy || !isTauriRuntime()) return;
+    setSnapshotBusy(true);
+    try {
+      const safeLabel = (activeTab.label || "snapshot")
+        .replace(/[^a-zA-Z0-9._-]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      const defaultName = `${safeLabel || "cuadisk"}-snapshot.cdsnap`;
+      const destPath = await pickSaveFile(defaultName, "cuadisk Snapshot", "cdsnap");
+      if (!destPath) return;
+      await saveSnapshot(activeTab.scanId, destPath, includeAllFiles);
+      setSnapshotOpen(false);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleOpenSnapshot = async () => {
+    if (snapshotBusy || !isTauriRuntime()) return;
+    setSnapshotBusy(true);
+    try {
+      const snapPath = await pickOpenFile("cuadisk Snapshot", "cdsnap");
+      if (!snapPath) return;
+      const result = await openSnapshotTab(snapPath);
+      useAppStore.getState().openSnapshotResult(result);
+      setSnapshotOpen(false);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleCompareSnapshot = async () => {
+    if (!activeTab || !canSnapshotAction || snapshotBusy || !isTauriRuntime()) return;
+    setSnapshotBusy(true);
+    try {
+      const baselinePath = await pickOpenFile("cuadisk Snapshot", "cdsnap");
+      if (!baselinePath) return;
+      const result = await compareSnapshot(baselinePath, activeTab.scanId);
+      useAppStore.getState().setCompareResult(activeTab.id, result);
+      setSnapshotOpen(false);
+      setTopChangesOpen(true);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
+  const handleJumpToFolder = (item: FolderDeltaDto) => {
+    if (!activeTab || item.nodeId === null) return;
+    const store = useAppStore.getState();
+    const parentId =
+      activeTab.scopeParents[item.nodeId] ?? activeTab.summary?.rootId ?? 0;
+    store.setScope(activeTab.id, item.nodeId, {
+      parentId,
+      path: item.fullPath,
+    });
+  };
+
+  const handleClearCompare = () => {
+    if (!activeTab) return;
+    useAppStore.getState().clearCompareResult(activeTab.id);
+    setTopChangesOpen(false);
+  };
   const hasFilterInput = Boolean(
     filterBarText.trim() ||
       regexText.trim() ||
@@ -650,16 +782,281 @@ export function Toolbar({
         >
           <Download size={13} />
         </button>
-        <button
-          type="button"
-          className="fluent-btn fluent-btn-icon"
-          disabled={!onSnapshotClick}
-          title={t(locale, "toolbar.snapshotHook")}
-          aria-label={t(locale, "action.snapshot")}
-          onClick={onSnapshotClick}
-        >
-          <Camera size={13} />
-        </button>
+
+        <div className="relative" ref={snapshotRef}>
+          <button
+            type="button"
+            className={
+              compareResult
+                ? "fluent-btn fluent-btn-icon fluent-btn-warn"
+                : "fluent-btn fluent-btn-icon"
+            }
+            title={t(locale, "toolbar.snapshotHook")}
+            aria-label={t(locale, "action.snapshot")}
+            aria-expanded={snapshotOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              onSnapshotClick?.();
+              setSnapshotOpen((open) => !open);
+            }}
+          >
+            <Camera size={13} />
+          </button>
+
+          {snapshotOpen && (
+            <div
+              role="dialog"
+              aria-label={t(locale, "snapshot.title")}
+              className="fluent-popover"
+              style={{ left: "auto", right: 0, minWidth: 268, maxWidth: 320, padding: 8 }}
+            >
+              <div
+                className="flex items-center justify-between pb-1.5 mb-1.5 text-[11px] font-semibold"
+                style={{ borderBottom: "1px solid var(--border-subtle)" }}
+              >
+                <span>{t(locale, "snapshot.title")}</span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canSnapshotAction || snapshotBusy}
+                  onClick={() => void handleSaveSnapshot()}
+                >
+                  <Save size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "snapshot.save")}</span>
+                </button>
+
+                <label
+                  htmlFor={snapshotIncludeAllId}
+                  className="flex items-center gap-2 px-2 py-0.5 cursor-pointer text-[11px]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <input
+                    id={snapshotIncludeAllId}
+                    type="checkbox"
+                    checked={includeAllFiles}
+                    onChange={(e) => setIncludeAllFiles(e.target.checked)}
+                    style={{ accentColor: "var(--accent)", margin: 0 }}
+                  />
+                  <span>{t(locale, "snapshot.includeAllFiles")}</span>
+                </label>
+                <div
+                  className="px-2 text-[10px]"
+                  style={{ color: "var(--text-muted)", marginTop: -2 }}
+                >
+                  {t(locale, "snapshot.compactHint")}
+                </div>
+
+                <div className="fluent-menu-sep" />
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={snapshotBusy}
+                  onClick={() => void handleOpenSnapshot()}
+                >
+                  <FolderOpen size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "snapshot.open")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canSnapshotAction || snapshotBusy}
+                  onClick={() => void handleCompareSnapshot()}
+                >
+                  <GitCompare size={13} style={{ color: "var(--status-warn)" }} />
+                  <span>{t(locale, "snapshot.compare")}</span>
+                </button>
+
+                {compareResult && (
+                  <>
+                    <div className="fluent-menu-sep" />
+                    <button
+                      type="button"
+                      className="fluent-menu-item fluent-menu-item-danger"
+                      onClick={handleClearCompare}
+                    >
+                      <X size={13} />
+                      <span>{t(locale, "snapshot.clearCompare")}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {compareResult && (
+          <div className="relative" ref={topChangesRef}>
+            <button
+              type="button"
+              className="fluent-btn fluent-btn-warn"
+              style={{ height: 26, padding: "0 7px", fontSize: 11 }}
+              aria-expanded={topChangesOpen}
+              aria-haspopup="dialog"
+              onClick={() => setTopChangesOpen((open) => !open)}
+            >
+              <GitCompare size={12} />
+              <span>{t(locale, "snapshot.topChangesButton")}</span>
+            </button>
+
+            {topChangesOpen && (
+              <div
+                role="dialog"
+                aria-label={t(locale, "snapshot.topChangesTitle")}
+                className="fluent-popover"
+                style={{ left: "auto", right: 0, minWidth: 330, maxWidth: 420, padding: 10 }}
+              >
+                <div
+                  className="flex items-center justify-between gap-2 pb-2 mb-2"
+                  style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold">
+                      {t(locale, "snapshot.topChangesTitle")}
+                    </div>
+                    <div
+                      className="text-[10.5px] truncate"
+                      style={{ color: "var(--text-muted)" }}
+                      title={compareResult.baselinePath}
+                    >
+                      {t(locale, "snapshot.baseline")}: {compareResult.baselineMeta.rootPath} (
+                      {formatDate(compareResult.baselineMeta.createdAtSecs)})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="fluent-btn"
+                    style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                    onClick={handleClearCompare}
+                  >
+                    <X size={11} />
+                    {t(locale, "snapshot.clearCompare")}
+                  </button>
+                </div>
+
+                <div className="flex flex-col gap-2" style={{ maxHeight: 340, overflowY: "auto" }}>
+                  {compareResult.topGrowth.length > 0 && (
+                    <div>
+                      <div
+                        className="text-[10.5px] font-semibold mb-1"
+                        style={{ color: "var(--status-danger)" }}
+                      >
+                        {t(locale, "snapshot.topGrowth")}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {compareResult.topGrowth.map((item) => {
+                          const delta =
+                            sizeMode === "allocated" ? item.deltaAllocated : item.deltaLogical;
+                          return (
+                            <button
+                              key={`grow-${item.fullPath}`}
+                              type="button"
+                              className="fluent-compare-row"
+                              disabled={item.nodeId === null}
+                              title={item.fullPath}
+                              onClick={() => handleJumpToFolder(item)}
+                            >
+                              <span className="truncate flex-1">{item.path || item.fullPath}</span>
+                              <span className="num delta-pos shrink-0">
+                                {formatDeltaBytes(delta, unit)}
+                              </span>
+                              <span className="num delta-pos shrink-0" style={{ minWidth: 36 }}>
+                                {formatDeltaCount(item.deltaFiles)}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {compareResult.topShrink.filter((item) => item.status === "shrunk").length > 0 && (
+                    <div>
+                      <div
+                        className="text-[10.5px] font-semibold mb-1"
+                        style={{ color: "var(--status-ok)" }}
+                      >
+                        {t(locale, "snapshot.topShrink")}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {compareResult.topShrink
+                          .filter((item) => item.status === "shrunk")
+                          .map((item) => {
+                            const delta =
+                              sizeMode === "allocated" ? item.deltaAllocated : item.deltaLogical;
+                            return (
+                              <button
+                                key={`shrink-${item.fullPath}`}
+                                type="button"
+                                className="fluent-compare-row"
+                                disabled={item.nodeId === null}
+                                title={item.fullPath}
+                                onClick={() => handleJumpToFolder(item)}
+                              >
+                                <span className="truncate flex-1">{item.path || item.fullPath}</span>
+                                <span className="num delta-neg shrink-0">
+                                  {formatDeltaBytes(delta, unit)}
+                                </span>
+                                <span className="num delta-neg shrink-0" style={{ minWidth: 36 }}>
+                                  {formatDeltaCount(item.deltaFiles)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {compareResult.removedFolders.length > 0 && (
+                    <div>
+                      <div
+                        className="text-[10.5px] font-semibold mb-1"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {t(locale, "snapshot.removed")}
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {compareResult.removedFolders.map((item) => {
+                          const delta =
+                            sizeMode === "allocated" ? item.deltaAllocated : item.deltaLogical;
+                          return (
+                            <div
+                              key={`removed-${item.fullPath}`}
+                              className="fluent-compare-row"
+                              style={{ cursor: "default" }}
+                              title={item.fullPath}
+                            >
+                              <span className="truncate flex-1">{item.path || item.fullPath}</span>
+                              <span className="fluent-badge">
+                                {t(locale, "snapshot.statusRemoved")}
+                              </span>
+                              <span className="num delta-neg shrink-0">
+                                {formatDeltaBytes(delta, unit)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {compareResult.topGrowth.length === 0 &&
+                    compareResult.topShrink.length === 0 &&
+                    compareResult.removedFolders.length === 0 && (
+                      <div className="text-[11px] py-2" style={{ color: "var(--text-muted)" }}>
+                        {t(locale, "snapshot.noChanges")}
+                      </div>
+                    )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           className="fluent-btn fluent-btn-icon"

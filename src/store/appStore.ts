@@ -4,12 +4,15 @@ import type {
   DriveInfo,
   FilterSpec,
   Locale,
+  OpenSnapshotTabResult,
   OpsProgressEvent,
   ScanErrorEvent,
   ScanMode,
   ScanProgressEvent,
   ScanSummaryDto,
   SizeMode,
+  SnapshotCompareResult,
+  SnapshotMeta,
   ThemeMode,
   UnitMode,
   ViewTab,
@@ -36,6 +39,9 @@ export interface ScanTabState {
   selectedBytes: number;
   elapsedMs: number;
   dataVersion: number;
+  isSnapshot: boolean;
+  snapshotMeta: SnapshotMeta | null;
+  compareResult: SnapshotCompareResult | null;
 }
 
 export interface AppStoreState {
@@ -86,6 +92,9 @@ export interface AppStoreState {
   setSelection: (tabId: string, nodeIds: number[], totalBytes: number) => void;
   setTabSummary: (tabId: string, summary: ScanSummaryDto) => void;
   setTabFilter: (tabId: string, filter: FilterSpec | null) => void;
+  openSnapshotResult: (result: OpenSnapshotTabResult) => string;
+  setCompareResult: (tabId: string, compareResult: SnapshotCompareResult | null) => void;
+  clearCompareResult: (tabId: string) => void;
   bumpDataVersion: (tabId: string) => void;
   setActiveOp: (op: OpsProgressEvent | null) => void;
 }
@@ -202,6 +211,9 @@ function createActions(): Omit<
         selectedBytes: 0,
         elapsedMs: 0,
         dataVersion: 0,
+        isSnapshot: false,
+        snapshotMeta: null,
+        compareResult: null,
       };
 
       if (pending?.progress) {
@@ -438,6 +450,53 @@ function createActions(): Omit<
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.id === tabId ? { ...tab, activeFilter } : tab,
+        ),
+      })),
+
+    openSnapshotResult: (result) => {
+      const { meta, summary } = result;
+      const tab: ScanTabState = {
+        id: summary.scanId,
+        scanId: summary.scanId,
+        label: buildTabLabel(summary.targets, summary.rootPath),
+        targets: summary.targets,
+        rootPath: summary.rootPath,
+        mode: summary.mode,
+        status: "ready",
+        errorMessage: null,
+        progress: null,
+        summary: { ...summary, isSnapshot: true },
+        activeScopeId: summary.rootId,
+        scopeParents: {},
+        scopePaths: {},
+        activeFilter: null,
+        selectedNodeIds: [],
+        selectedBytes: 0,
+        elapsedMs: summary.elapsedMs,
+        dataVersion: 0,
+        isSnapshot: true,
+        snapshotMeta: meta,
+        compareResult: null,
+      };
+      updateState((prev) => ({
+        tabs: [...prev.tabs, tab],
+        activeTabId: tab.id,
+        toastError: null,
+      }));
+      return tab.id;
+    },
+
+    setCompareResult: (tabId, compareResult) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, compareResult } : tab,
+        ),
+      })),
+
+    clearCompareResult: (tabId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, compareResult: null } : tab,
         ),
       })),
 

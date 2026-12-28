@@ -98,6 +98,7 @@ export interface ScanSummaryDto {
   totalAllocatedBytes: number;
   elapsedMs: number;
   hasFilter: boolean;
+  isSnapshot?: boolean;
 }
 
 export interface FilterSpec {
@@ -273,4 +274,43 @@ export interface OwnerProgressEvent {
   scanId: string;
   processed: number;
   total: number;
+}
+
+export type DiffStatus = "new" | "removed" | "grown" | "shrunk" | "unchanged";
+
+export interface SnapshotMeta {
+  version: number;
+  rootPath: string;
+  createdAtSecs: number;
+  scanMode: ScanMode;
+  totalLogical: number;
+  totalAllocated: number;
+  includeAllFiles: boolean;
+}
+
+export interface FolderDeltaDto {
+  path: string;
+  fullPath: string;
+  nodeId: number | null;
+  deltaLogical: number;
+  deltaAllocated: number;
+  deltaFiles: number;
+  status: DiffStatus;
+}
+
+export interface SnapshotCompareResult {
+  baselineMeta: SnapshotMeta;
+  baselinePath: string;
+  rootDeltaLogical: number;
+  rootDeltaAllocated: number;
+  rootDeltaFiles: number;
+  entries: Record<string, FolderDeltaDto>;
+  topGrowth: FolderDeltaDto[];
+  topShrink: FolderDeltaDto[];
+  removedFolders: FolderDeltaDto[];
+}
+
+export interface OpenSnapshotTabResult {
+  meta: SnapshotMeta;
+  summary: ScanSummaryDto;
 }

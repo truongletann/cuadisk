@@ -703,6 +703,126 @@ impl ScanStore {
             None => (node.logical_size, node.allocated_size, node.file_count),
         }
     }
+
+    pub(crate) fn compact_copy(&self, min_file_logical_size: Option<u64>) -> ScanStore {
+        let mut out = ScanStore::new(self.root_path.clone(), self.scan_mode);
+        if self.nodes.is_empty() {
+            return out;
+        }
+        let src_root = self.node(self.root_id());
+        if src_root.is_tombstoned() {
+            out.node_mut(out.root_id()).flags.insert(NodeFlags::TOMBSTONED);
+            return out;
+        }
+        {
+            let dst_root = out.node_mut(out.root_id());
+            dst_root.flags = src_root.flags.difference(NodeFlags::TOMBSTONED) | NodeFlags::DIR;
+            dst_root.frn = src_root.frn;
+            dst_root.logical_size = src_root.logical_size;
+            dst_root.allocated_size = src_root.allocated_size;
+            dst_root.mtime_secs = src_root.mtime_secs;
+            dst_root.ctime_secs = src_root.ctime_secs;
+            dst_root.atime_secs = src_root.atime_secs;
+            dst_root.file_count = src_root.file_count;
+            dst_root.folder_count = src_root.folder_count;
+            dst_root.max_mtime_secs = src_root.max_mtime_secs;
+        }
+
+        let mut stack = vec![(self.root_id(), out.root_id())];
+        while let Some((src_parent, dst_parent)) = stack.pop() {
+            let children: Vec<NodeId> = self.children_of(src_parent).collect();
+            for &src_child in children.iter().rev() {
+                let cnode = self.node(src_child);
+                if !cnode.is_dir()
+                    && min_file_logical_size.is_some_and(|min| cnode.logical_size < min)
+                {
+                    continue;
+                }
+                let flags = cnode.flags.difference(NodeFlags::TOMBSTONED);
+                let dst_child = out.add_node(
+                    dst_parent,
+                    self.name(src_child),
+                    flags,
+                    cnode.logical_size,
+                    cnode.allocated_size,
+                    cnode.mtime_secs,
+                    cnode.ctime_secs,
+                    cnode.atime_secs,
+                    cnode.frn,
+                );
+                {
+                    let dst = out.node_mut(dst_child);
+                    dst.logical_size = cnode.logical_size;
+                    dst.allocated_size = cnode.allocated_size;
+                    dst.file_count = cnode.file_count;
+                    dst.folder_count = cnode.folder_count;
+                    dst.max_mtime_secs = cnode.max_mtime_secs;
+                }
+                if cnode.is_dir() {
+                    stack.push((src_child, dst_child));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn validate_integrity(&self) -> CoreResult<()> {
+        if self.nodes.is_empty() {
+            return Err(crate::CoreError::InvalidInput(
+                "corrupt snapshot: missing root node".into(),
+            ));
+        }
+        let n = self.nodes.len();
+        for (idx, node) in self.nodes.iter().enumerate() {
+            let start = node.name_span.offset as usize;
+            let end = start
+                .checked_add(node.name_span.len as usize)
+                .ok_or_else(|| {
+                    crate::CoreError::InvalidInput("corrupt snapshot: name span overflow".into())
+                })?;
+            if self.name_slab.get(start..end).is_none() {
+                return Err(crate::CoreError::InvalidInput(format!(
+                    "corrupt snapshot: invalid name span on node {idx}"
+                )));
+            }
+            for link in [node.parent, node.first_child, node.next_sibling] {
+                if link.is_some() && link.index() >= n {
+                    return Err(crate::CoreError::InvalidInput(format!(
+                        "corrupt snapshot: out-of-bounds node link on node {idx}"
+                    )));
+                }
+            }
+            if (node.ext_id.0 as usize) >= self.extensions.len() {
+                return Err(crate::CoreError::InvalidInput(format!(
+                    "corrupt snapshot: invalid extension id on node {idx}"
+                )));
+            }
+        }
+        let mut visited = vec![false; n];
+        let mut stack = vec![self.root_id()];
+        while let Some(id) = stack.pop() {
+            let idx = id.index();
+            if visited[idx] {
+                return Err(crate::CoreError::InvalidInput(
+                    "corrupt snapshot: cycle detected in folder tree".into(),
+                ));
+            }
+            visited[idx] = true;
+            let mut child = self.nodes[idx].first_child;
+            let mut sibling_steps = 0usize;
+            while child.is_some() {
+                sibling_steps += 1;
+                if sibling_steps > n {
+                    return Err(crate::CoreError::InvalidInput(
+                        "corrupt snapshot: sibling cycle detected".into(),
+                    ));
+                }
+                stack.push(child);
+                child = self.nodes[child.index()].next_sibling;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

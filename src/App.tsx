@@ -524,6 +524,7 @@ export default function App() {
                 scanId={activeTab.scanId}
                 rootId={activeTab.summary?.rootId ?? 0}
                 rootLabel={activeTab.rootPath || activeTab.label}
+                compareOverlay={activeTab.compareResult?.entries}
               />
             </div>
 

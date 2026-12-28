@@ -8,6 +8,7 @@ pub fn run() {
             commands::relaunch_as_admin,
             commands::pick_folder,
             commands::pick_save_file,
+            commands::pick_open_file,
             commands::get_drives,
             commands::start_scan,
             commands::cancel_scan,
@@ -37,6 +38,9 @@ pub fn run() {
             commands::open_explorer,
             commands::open_terminal,
             commands::show_properties,
+            commands::save_snapshot_cmd,
+            commands::open_snapshot_tab,
+            commands::compare_snapshot_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running cuadisk");

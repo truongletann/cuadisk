@@ -1,22 +1,24 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
     bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
-    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
+    compare_stores, compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
     deduplicate_hardlink_detailed, delete_paths, find_dev_artifacts,
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    list_drives, open_in_explorer, open_terminal_at, scan_owners_from_candidates, scan_targets,
-    search_nodes_with_preset, show_properties_dialog, smart_select, AgeBucketDto, BatchOpReport,
-    ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
-    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto,
+    list_drives, load_snapshot, open_in_explorer, open_terminal_at, prepare_snapshot,
+    scan_owners_from_candidates, scan_targets, search_nodes_with_preset, show_properties_dialog,
+    smart_select, write_prepared_snapshot, AgeBucketDto, BatchOpReport, ChartSliceDto,
+    ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto, DriveInfo,
+    DuplicateGroup, ExtensionBucketDto, FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto,
     OwnerBucketDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore,
-    SearchPreset, SizeMode, SmartSelectRule, SortColumn, SortDir, StructureMode, TopChildPreview,
-    TreemapRectDto,
+    SearchPreset, SizeMode, SmartSelectRule, SnapshotMeta, SortColumn, SortDir, StructureMode,
+    TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -28,6 +30,7 @@ pub struct ScanEntry {
     pub targets: Vec<String>,
     pub exclude_patterns: Vec<String>,
     pub elapsed_ms: AtomicU64,
+    pub is_snapshot: bool,
 }
 
 #[derive(Default)]
@@ -287,6 +290,29 @@ pub struct ScanSummaryDto {
     pub total_allocated_bytes: u64,
     pub elapsed_ms: u64,
     pub has_filter: bool,
+    #[serde(default)]
+    pub is_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotCompareResult {
+    pub baseline_meta: SnapshotMeta,
+    pub baseline_path: String,
+    pub root_delta_logical: i64,
+    pub root_delta_allocated: i64,
+    pub root_delta_files: i64,
+    pub entries: HashMap<String, FolderDeltaDto>,
+    pub top_growth: Vec<FolderDeltaDto>,
+    pub top_shrink: Vec<FolderDeltaDto>,
+    pub removed_folders: Vec<FolderDeltaDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenSnapshotTabResult {
+    pub meta: SnapshotMeta,
+    pub summary: ScanSummaryDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,6 +446,7 @@ fn build_scan_summary(
     store: &ScanStore,
     targets: &[String],
     elapsed_ms: u64,
+    is_snapshot: bool,
 ) -> ScanSummaryDto {
     let root = store.root_id();
     let (total_logical_bytes, total_allocated_bytes, total_files) = store.effective_sizes(root);
@@ -440,6 +467,7 @@ fn build_scan_summary(
         total_allocated_bytes,
         elapsed_ms,
         has_filter: store.active_filter().is_some(),
+        is_snapshot,
     }
 }
 
@@ -837,6 +865,66 @@ fn open_save_file_dialog(
     Err("native save picker is only supported on Windows".into())
 }
 
+#[cfg(windows)]
+fn open_file_dialog(filter_name: &str, filter_ext: &str) -> Result<Option<String>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
+    };
+
+    let _guard = init_sta_com()?;
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create open dialog: {e}"))?;
+    let opts = unsafe { dialog.GetOptions() }
+        .map_err(|e| format!("failed to read open dialog options: {e}"))?;
+    unsafe { dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST) }
+        .map_err(|e| format!("failed to configure open dialog: {e}"))?;
+
+    let ext_clean = filter_ext.trim().trim_start_matches('*').trim_start_matches('.');
+    if !ext_clean.is_empty() {
+        let label = if filter_name.trim().is_empty() {
+            format!("{ext_clean} files")
+        } else {
+            filter_name.trim().to_owned()
+        };
+        let label_wide = to_wide_null(&label);
+        let spec_wide = to_wide_null(&format!("*.{ext_clean}"));
+        let filters = [COMDLG_FILTERSPEC {
+            pszName: PCWSTR(label_wide.as_ptr()),
+            pszSpec: PCWSTR(spec_wide.as_ptr()),
+        }];
+        unsafe {
+            dialog
+                .SetFileTypes(&filters)
+                .map_err(|e| format!("failed to set open dialog file types: {e}"))?;
+            dialog
+                .SetFileTypeIndex(1)
+                .map_err(|e| format!("failed to select open dialog file type: {e}"))?;
+        }
+    }
+
+    if let Err(err) = unsafe { dialog.Show(None) } {
+        if err.code() == ERROR_CANCELLED.to_hresult() {
+            return Ok(None);
+        }
+        return Err(format!("open file dialog failed: {err}"));
+    }
+
+    let item = unsafe { dialog.GetResult() }
+        .map_err(|e| format!("failed to read selected file: {e}"))?;
+    shell_item_to_fs_path(&item).map(Some)
+}
+
+#[cfg(not(windows))]
+fn open_file_dialog(_filter_name: &str, _filter_ext: &str) -> Result<Option<String>, String> {
+    Err("native open picker is only supported on Windows".into())
+}
+
 #[tauri::command]
 pub fn is_elevated() -> bool {
     is_process_elevated()
@@ -870,6 +958,16 @@ pub async fn pick_save_file(
     })
     .await
     .map_err(|e| format!("save file picker task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pick_open_file(
+    filter_name: String,
+    filter_ext: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || open_file_dialog(&filter_name, &filter_ext))
+        .await
+        .map_err(|e| format!("open file picker task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -947,13 +1045,19 @@ pub fn start_scan(
 
         match result {
             Ok(store) => {
-                let summary =
-                    build_scan_summary(&worker_scan_id, &store, &cleaned_targets, elapsed_ms);
+                let summary = build_scan_summary(
+                    &worker_scan_id,
+                    &store,
+                    &cleaned_targets,
+                    elapsed_ms,
+                    false,
+                );
                 let entry = Arc::new(ScanEntry {
                     store: Arc::new(RwLock::new(store)),
                     targets: cleaned_targets,
                     exclude_patterns,
                     elapsed_ms: AtomicU64::new(elapsed_ms),
+                    is_snapshot: false,
                 });
                 if !cancel.is_cancelled()
                     && app_state.finish_scan_if_open(&worker_scan_id, &cancel, entry)
@@ -994,6 +1098,11 @@ pub async fn rescan_branch(
     node_id: u32,
 ) -> CoreResult<ScanSummaryDto> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot {
+        return Err(CoreError::InvalidInput(
+            "snapshot tab is read-only and cannot be rescanned".into(),
+        ));
+    }
     let (is_root, targets, branch_path, exclude_patterns) = {
         let store = read_unpoison(&entry.store);
         let id = validate_scope(&store, node_id)?;
@@ -1075,7 +1184,7 @@ pub async fn rescan_branch(
             splice_branch_into_store(&mut store, NodeId(node_id), &branch_store)?;
             entry.elapsed_ms.store(elapsed_ms, Ordering::Relaxed);
         }
-        build_scan_summary(&scan_id, &store, &entry.targets, elapsed_ms)
+        build_scan_summary(&scan_id, &store, &entry.targets, elapsed_ms, entry.is_snapshot)
     };
 
     if !cancel.is_cancelled() && state.get_scan(&scan_id).is_ok() {
@@ -1113,7 +1222,13 @@ pub async fn set_tree_filter(
             store.apply_filter(filter_spec)?;
         }
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+        Ok(build_scan_summary(
+            &scan_id,
+            &store,
+            &entry.targets,
+            elapsed,
+            entry.is_snapshot,
+        ))
     })
     .await
     .map_err(|e| CoreError::Other(format!("filter task failed: {e}")))?
@@ -1129,7 +1244,13 @@ pub async fn clear_tree_filter(
         let mut store = write_unpoison(&entry.store);
         store.clear_filter();
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+        Ok(build_scan_summary(
+            &scan_id,
+            &store,
+            &entry.targets,
+            elapsed,
+            entry.is_snapshot,
+        ))
     })
     .await
     .map_err(|e| CoreError::Other(format!("clear filter task failed: {e}")))?
@@ -1355,6 +1476,11 @@ pub async fn delete_nodes(
     mode: DeleteMode,
 ) -> CoreResult<DeleteNodesResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot {
+        return Err(CoreError::InvalidInput(
+            "snapshot tab is read-only".into(),
+        ));
+    }
     let extra_paths = extra_paths.unwrap_or_default();
     let plan = {
         let store = read_unpoison(&entry.store);
@@ -1367,7 +1493,7 @@ pub async fn delete_nodes(
         return Ok(DeleteNodesResult {
             report: BatchOpReport::default(),
             tombstoned_node_ids: Vec::new(),
-            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot),
         });
     }
 
@@ -1413,7 +1539,7 @@ pub async fn delete_nodes(
         let mut store = write_unpoison(&entry.store);
         let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot);
         (tombstoned, summary)
     };
 
@@ -1435,6 +1561,11 @@ async fn run_bulk_transfer_cmd(
     conflict: ConflictPolicy,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot && is_move {
+        return Err(CoreError::InvalidInput(
+            "snapshot tab is read-only".into(),
+        ));
+    }
     let plan = {
         let store = read_unpoison(&entry.store);
         resolve_delete_plan(&store, &node_ids, &[])
@@ -1446,7 +1577,7 @@ async fn run_bulk_transfer_cmd(
         return Ok(BulkOpResult {
             report: BatchOpReport::default(),
             tombstoned_node_ids: Vec::new(),
-            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot),
         });
     }
 
@@ -1514,7 +1645,7 @@ async fn run_bulk_transfer_cmd(
             Vec::new()
         };
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot);
         (tombstoned, summary)
     };
 
@@ -1562,6 +1693,11 @@ pub async fn zip_nodes(
     delete_originals_after_verify: bool,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot && delete_originals_after_verify {
+        return Err(CoreError::InvalidInput(
+            "snapshot tab is read-only".into(),
+        ));
+    }
     let plan = {
         let store = read_unpoison(&entry.store);
         resolve_delete_plan(&store, &node_ids, &[])
@@ -1573,7 +1709,7 @@ pub async fn zip_nodes(
         return Ok(BulkOpResult {
             report: BatchOpReport::default(),
             tombstoned_node_ids: Vec::new(),
-            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot),
         });
     }
 
@@ -1639,7 +1775,7 @@ pub async fn zip_nodes(
             Vec::new()
         };
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot);
         (tombstoned, summary)
     };
 
@@ -1955,6 +2091,11 @@ pub async fn dedup_hardlink(
     groups: Vec<HardlinkGroupRequest>,
 ) -> CoreResult<DedupHardlinkResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot {
+        return Err(CoreError::InvalidInput(
+            "snapshot tab is read-only".into(),
+        ));
+    }
 
     let (resolved_groups, mut pre_errors, total_dups) = {
         let store = read_unpoison(&entry.store);
@@ -1970,7 +2111,7 @@ pub async fn dedup_hardlink(
                 ..Default::default()
             },
             deduped_node_ids: Vec::new(),
-            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot),
         });
     }
 
@@ -2048,7 +2189,7 @@ pub async fn dedup_hardlink(
             store.mark_hardlink_deduped(NodeId(dup_id));
         }
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
-        build_scan_summary(&scan_id, &store, &entry.targets, elapsed)
+        build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot)
     };
 
     Ok(DedupHardlinkResult {
@@ -2056,6 +2197,91 @@ pub async fn dedup_hardlink(
         deduped_node_ids: deduped_ids,
         summary,
     })
+}
+
+#[tauri::command]
+pub async fn save_snapshot_cmd(
+    state: State<'_, AppState>,
+    scan_id: String,
+    dest_path: String,
+    include_all_files: bool,
+) -> CoreResult<SnapshotMeta> {
+    let clean_dest = dest_path.trim().to_owned();
+    if clean_dest.is_empty() {
+        return Err(CoreError::InvalidInput("snapshot destination path is empty".into()));
+    }
+    let entry = state.get_scan(&scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (meta, prepared_store) = {
+            let store = read_unpoison(&entry.store);
+            prepare_snapshot(&store, include_all_files)
+        };
+        write_prepared_snapshot(&meta, &prepared_store, Path::new(&clean_dest))?;
+        Ok(meta)
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("save snapshot task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn open_snapshot_tab(
+    state: State<'_, AppState>,
+    path: String,
+) -> CoreResult<OpenSnapshotTabResult> {
+    let clean_path = path.trim().to_owned();
+    if clean_path.is_empty() {
+        return Err(CoreError::InvalidInput("snapshot path is empty".into()));
+    }
+    let (meta, store) =
+        tauri::async_runtime::spawn_blocking(move || load_snapshot(Path::new(&clean_path)))
+            .await
+            .map_err(|e| CoreError::Other(format!("open snapshot task failed: {e}")))??;
+
+    let scan_id = state.alloc_scan_id();
+    let targets = vec![meta.root_path.clone()];
+    let summary = build_scan_summary(&scan_id, &store, &targets, 0, true);
+    let entry = Arc::new(ScanEntry {
+        store: Arc::new(RwLock::new(store)),
+        targets,
+        exclude_patterns: Vec::new(),
+        elapsed_ms: AtomicU64::new(0),
+        is_snapshot: true,
+    });
+    write_unpoison(&state.scans).insert(scan_id, entry);
+    Ok(OpenSnapshotTabResult { meta, summary })
+}
+
+#[tauri::command]
+pub async fn compare_snapshot_cmd(
+    state: State<'_, AppState>,
+    baseline_path: String,
+    current_scan_id: String,
+) -> CoreResult<SnapshotCompareResult> {
+    let clean_path = baseline_path.trim().to_owned();
+    if clean_path.is_empty() {
+        return Err(CoreError::InvalidInput("baseline snapshot path is empty".into()));
+    }
+    let entry = state.get_scan(&current_scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (baseline_meta, baseline_store) = load_snapshot(Path::new(&clean_path))?;
+        let diff = {
+            let current_store = read_unpoison(&entry.store);
+            compare_stores(&baseline_store, &current_store)
+        };
+        Ok(SnapshotCompareResult {
+            baseline_meta,
+            baseline_path: clean_path,
+            root_delta_logical: diff.root_delta_logical,
+            root_delta_allocated: diff.root_delta_allocated,
+            root_delta_files: diff.root_delta_files,
+            top_growth: diff.top_growth(25),
+            top_shrink: diff.top_shrink(25),
+            removed_folders: diff.removed_folders(25),
+            entries: diff.entries,
+        })
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("compare snapshot task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -2118,6 +2344,7 @@ mod tests {
             targets: vec![r"D:\root".into()],
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(42),
+            is_snapshot: false,
         });
         assert!(state.finish_scan_if_open(&id, &token, entry));
 
@@ -2149,6 +2376,7 @@ mod tests {
             targets: vec![r"D:\root".into()],
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(10),
+            is_snapshot: false,
         });
         assert!(!state.finish_scan_if_open(&id2, &token2, late_entry));
         assert!(state.get_scan(&id2).is_err());
@@ -2488,5 +2716,48 @@ mod tests {
         assert_eq!(zip_tombstones, vec![zipped_id.0]);
         assert!(store.node(zipped_id).is_tombstoned());
         assert_eq!(store.node(root).logical_size, 5);
+    }
+
+    #[test]
+    fn snapshot_prepare_and_compare_release_store_lock_before_disk_io() {
+        let snap_path = std::env::temp_dir().join(format!(
+            "cuadisk-snap-lockfree-{}.cdsnap",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&snap_path);
+        let lock = Arc::new(RwLock::new(build_fixture_store()));
+
+        // Hold read lock only for in-memory prepare_snapshot, then drop before disk I/O.
+        let (meta, prepared) = {
+            let guard = read_unpoison(&lock);
+            prepare_snapshot(&guard, false)
+        };
+        let _write_guard = lock
+            .try_write()
+            .expect("store lock must be released before zstd compression & file write");
+        write_prepared_snapshot(&meta, &prepared, &snap_path).unwrap();
+        drop(_write_guard);
+
+        let (loaded_meta, loaded_store) = load_snapshot(&snap_path).unwrap();
+        let _ = std::fs::remove_file(&snap_path);
+        let diff = {
+            let guard = read_unpoison(&lock);
+            compare_stores(&loaded_store, &guard)
+        };
+        let result = SnapshotCompareResult {
+            baseline_meta: loaded_meta,
+            baseline_path: snap_path.to_string_lossy().into_owned(),
+            root_delta_logical: diff.root_delta_logical,
+            root_delta_allocated: diff.root_delta_allocated,
+            root_delta_files: diff.root_delta_files,
+            top_growth: diff.top_growth(5),
+            top_shrink: diff.top_shrink(5),
+            removed_folders: diff.removed_folders(5),
+            entries: diff.entries,
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        assert!(json.contains("baselineMeta"));
+        assert!(json.contains("topGrowth"));
+        assert!(json.contains("removedFolders"));
     }
 }
