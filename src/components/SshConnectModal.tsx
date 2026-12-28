@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { KeyRound, Loader2, Lock, Server, Terminal, X } from "lucide-react";
+import { FolderOpen, KeyRound, Loader2, Lock, Server, Terminal, X } from "lucide-react";
 import { t } from "../lib/i18n";
-import { isTauriRuntime, listSshHosts } from "../lib/ipc";
+import { isTauriRuntime, listSshHosts, pickOpenFile } from "../lib/ipc";
 import { useAppStore } from "../store/appStore";
 import type { SshConfigHost, SshTargetConfig } from "../types/api";
 
@@ -13,12 +13,85 @@ export interface SshConnectModalProps {
 
 const PATH_PRESETS = ["/", "/var", "/var/www", "/home", "/tmp"] as const;
 
+export function parseSshCommandInput(raw: string): {
+  host?: string;
+  user?: string;
+  port?: string;
+  identityFile?: string;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Trigger when pasting a full `ssh ...` command or `user@host` string
+  const looksLikeCmd = /^ssh\s+/i.test(trimmed) || /\s-[ip]\s+/i.test(trimmed);
+  if (!looksLikeCmd && trimmed.includes("@") && !/\s/.test(trimmed)) {
+    const [u, h] = trimmed.split("@");
+    if (u && h) return { user: u, host: h };
+    return null;
+  }
+  if (!looksLikeCmd) return null;
+
+  // Tokenize respecting single/double quotes (preserving Windows backslashes)
+  const tokens: string[] = [];
+  const re = /"([^"]+)"|'([^']+)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(trimmed)) !== null) {
+    tokens.push(m[1] ?? m[2] ?? m[3]);
+  }
+  if (tokens.length === 0) return null;
+  let idx = tokens[0].toLowerCase() === "ssh" || tokens[0].toLowerCase() === "ssh.exe" ? 1 : 0;
+
+  let host: string | undefined;
+  let user: string | undefined;
+  let port: string | undefined;
+  let identityFile: string | undefined;
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok === "-i" && idx + 1 < tokens.length) {
+      identityFile = tokens[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if (tok === "-p" && idx + 1 < tokens.length) {
+      port = tokens[idx + 1].replace(/[^0-9]/g, "");
+      idx += 2;
+      continue;
+    }
+    if (tok === "-l" && idx + 1 < tokens.length) {
+      user = tokens[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if ((tok === "-o" || tok === "-J" || tok === "-F") && idx + 1 < tokens.length) {
+      idx += 2;
+      continue;
+    }
+    if (tok.startsWith("-")) {
+      idx += 1;
+      continue;
+    }
+    if (!host) {
+      if (tok.includes("@")) {
+        const [u, h] = tok.split("@");
+        if (u) user = u;
+        if (h) host = h;
+      } else {
+        host = tok;
+      }
+    }
+    idx += 1;
+  }
+
+  return host || user || port || identityFile ? { host, user, port, identityFile } : null;
+}
+
 export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalProps) {
   const locale = useAppStore((s) => s.locale);
   const titleId = useId();
   const hostId = useId();
   const userId = useId();
   const portId = useId();
+  const identityId = useId();
   const pathId = useId();
   const xdevId = useId();
   const readOnlyId = useId();
@@ -75,6 +148,28 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
     setUser(item.user ?? "");
     setPortText(item.port ? String(item.port) : "");
     setIdentityFile(item.identityFile ?? "");
+  };
+
+  const handleHostChange = (val: string) => {
+    const parsed = parseSshCommandInput(val);
+    if (parsed) {
+      if (parsed.host !== undefined) setHost(parsed.host);
+      if (parsed.user !== undefined) setUser(parsed.user);
+      if (parsed.port !== undefined) setPortText(parsed.port);
+      if (parsed.identityFile !== undefined) setIdentityFile(parsed.identityFile);
+      return;
+    }
+    setHost(val);
+  };
+
+  const handleBrowseKey = async () => {
+    if (!isTauriRuntime() || typeof pickOpenFile !== "function") return;
+    try {
+      const picked = await pickOpenFile("SSH Private Key", "*");
+      if (picked) setIdentityFile(picked);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -224,9 +319,9 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
                 type="text"
                 className="fluent-input"
                 style={{ paddingLeft: 8 }}
-                placeholder="prod-vps or 203.0.113.10"
+                placeholder="prod-vps, 192.168.31.190, or paste ssh -i ..."
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                onChange={(e) => handleHostChange(e.target.value)}
                 required
               />
             </div>
@@ -260,6 +355,34 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
                 value={portText}
                 onChange={(e) => setPortText(e.target.value.replace(/[^0-9]/g, ""))}
               />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label htmlFor={identityId} className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              {t(locale, "ssh.identityLabel")}
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id={identityId}
+                type="text"
+                className="fluent-input flex-1"
+                style={{ paddingLeft: 8, fontFamily: "var(--font-mono)" }}
+                placeholder={t(locale, "ssh.identityPlaceholder")}
+                value={identityFile}
+                onChange={(e) => setIdentityFile(e.target.value)}
+              />
+              <button
+                type="button"
+                className="fluent-btn shrink-0"
+                onClick={() => void handleBrowseKey()}
+              >
+                <FolderOpen size={12} />
+                {t(locale, "bulk.browse")}
+              </button>
+            </div>
+            <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+              {t(locale, "ssh.pasteHint")}
             </div>
           </div>
 
