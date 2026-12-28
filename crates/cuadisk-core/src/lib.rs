@@ -1,0 +1,51 @@
+use thiserror::Error;
+
+pub const APP_NAME: &str = "cuadisk";
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("access denied: {0}")]
+    AccessDenied(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl serde::Serialize for CoreError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+pub type CoreResult<T> = Result<T, CoreError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crate_exposes_version_and_error() {
+        assert_eq!(APP_NAME, "cuadisk");
+        let err = CoreError::NotFound("x".into());
+        assert!(err.to_string().contains("x"));
+    }
+
+    #[test]
+    fn core_error_implements_serialize_and_result_alias() {
+        fn assert_serialize<T: serde::Serialize>() {}
+        assert_serialize::<CoreError>();
+
+        let ok: CoreResult<&str> = Ok(APP_NAME);
+        assert_eq!(ok.unwrap(), "cuadisk");
+    }
+}

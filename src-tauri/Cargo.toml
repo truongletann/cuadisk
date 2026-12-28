@@ -1,0 +1,21 @@
+[package]
+name = "cuadisk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "cuadisk_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "cuadisk"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+cuadisk-core.workspace = true
+tauri.workspace = true
