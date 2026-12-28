@@ -329,6 +329,11 @@ impl ScanStore {
     }
 
     #[inline]
+    pub(crate) fn extension_by_id(&self, id: ExtensionId) -> &str {
+        self.extensions.get(id)
+    }
+
+    #[inline]
     pub fn children_of(&self, parent: NodeId) -> ChildrenIter<'_> {
         let next = if parent.is_some() {
             self.nodes
@@ -410,12 +415,22 @@ impl ScanStore {
             parts.push(self.name(cur));
             cur = self.nodes[cur.index()].parent;
         }
-        let root_trimmed = self.root_path.trim_end_matches(['\\', '/']);
-        let total_len = root_trimmed.len()
-            + parts.iter().map(|p| 1 + p.len()).sum::<usize>();
+        parts.reverse();
+        let (base, rest) = if self.scan_mode == ScanMode::Combined {
+            let Some((first, tail)) = parts.split_first() else {
+                return self.root_path.clone();
+            };
+            if tail.is_empty() {
+                return (*first).to_owned();
+            }
+            (first.trim_end_matches(['\\', '/']), tail)
+        } else {
+            (self.root_path.trim_end_matches(['\\', '/']), parts.as_slice())
+        };
+        let total_len = base.len() + rest.iter().map(|p| 1 + p.len()).sum::<usize>();
         let mut out = String::with_capacity(total_len);
-        out.push_str(root_trimmed);
-        for part in parts.into_iter().rev() {
+        out.push_str(base);
+        for part in rest {
             out.push('\\');
             out.push_str(part);
         }
@@ -777,6 +792,28 @@ mod tests {
         );
         assert_eq!(folder_store.node_path(folder_store.root_id()), "D:\\root");
         assert_eq!(folder_store.node_path(file), "D:\\root\\sub\\a.bin");
+    }
+
+    #[test]
+    fn node_path_omits_combined_root_label_for_combined_scan_targets() {
+        let mut store = ScanStore::new("[Combined Scan]", ScanMode::Combined);
+        let root = store.root_id();
+        let c_drive = store.add_node(root, "C:\\", NodeFlags::DIR, 0, 0, 10, 10, 10, 0);
+        let users = store.add_node(c_drive, "Users", NodeFlags::DIR, 0, 0, 10, 10, 10, 0);
+        let alice_file = store.add_node(users, "note.txt", NodeFlags::empty(), 10, 16, 10, 10, 10, 0);
+        let d_proj = store.add_node(root, "D:\\Projects", NodeFlags::DIR, 0, 0, 10, 10, 10, 0);
+        let readme = store.add_node(d_proj, "README.md", NodeFlags::empty(), 20, 24, 10, 10, 10, 0);
+        let unc = store.add_node(root, "\\\\server\\share", NodeFlags::DIR, 0, 0, 10, 10, 10, 0);
+        let share_file = store.add_node(unc, "data.bin", NodeFlags::empty(), 30, 32, 10, 10, 10, 0);
+
+        assert_eq!(store.node_path(root), "[Combined Scan]");
+        assert_eq!(store.node_path(c_drive), "C:\\");
+        assert_eq!(store.node_path(users), "C:\\Users");
+        assert_eq!(store.node_path(alice_file), "C:\\Users\\note.txt");
+        assert_eq!(store.node_path(d_proj), "D:\\Projects");
+        assert_eq!(store.node_path(readme), "D:\\Projects\\README.md");
+        assert_eq!(store.node_path(unc), "\\\\server\\share");
+        assert_eq!(store.node_path(share_file), "\\\\server\\share\\data.bin");
     }
 
     #[test]

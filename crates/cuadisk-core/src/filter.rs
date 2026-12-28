@@ -60,7 +60,7 @@ impl FilterSpec {
     }
 }
 
-struct CompiledFilter {
+pub(crate) struct CompiledFilter {
     include_name: Option<GlobSet>,
     include_path: Option<GlobSet>,
     exclude_name: Option<GlobSet>,
@@ -96,7 +96,7 @@ fn build_glob_set(patterns: &[String]) -> CoreResult<Option<GlobSet>> {
 }
 
 impl CompiledFilter {
-    fn compile(spec: &FilterSpec) -> CoreResult<Self> {
+    pub(crate) fn compile(spec: &FilterSpec) -> CoreResult<Self> {
         if spec.files_only && spec.folders_only {
             return Err(CoreError::InvalidInput(
                 "cannot enable both filesOnly and foldersOnly".into(),
@@ -165,7 +165,7 @@ impl CompiledFilter {
         })
     }
 
-    fn matches_node(&self, store: &ScanStore, id: NodeId) -> bool {
+    pub(crate) fn matches_node(&self, store: &ScanStore, id: NodeId) -> bool {
         let node = store.node(id);
         if node.is_tombstoned() {
             return false;
