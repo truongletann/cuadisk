@@ -514,7 +514,7 @@ impl ScanStore {
             .filter_overlay
             .as_ref()
             .filter(|o| !o.is_folders_only())
-            .map(|o| o.raw_sizes(id))
+            .map(|o| o.sizes(id))
             .unwrap_or((0, 0, 0));
 
         let mut stack = vec![id];
@@ -602,6 +602,7 @@ impl ScanStore {
         let idx = id.index();
         if self.nodes[idx].flags.contains(NodeFlags::HARDLINK_DEDUPED)
             || self.nodes[idx].is_tombstoned()
+            || self.nodes[idx].is_dir()
         {
             return;
         }
@@ -683,7 +684,7 @@ impl ScanStore {
                     (0, 0, 0)
                 }
             }
-            Some(overlay) => overlay.raw_sizes(id),
+            Some(overlay) => overlay.sizes(id),
             None => (node.logical_size, node.allocated_size, node.file_count),
         }
     }
@@ -840,6 +841,28 @@ mod tests {
         store.clear_filter();
         assert_eq!(store.effective_sizes(store.root_id()), (250, 128, 3));
         let _ = a;
+    }
+
+    #[test]
+    fn mark_hardlink_deduped_on_directory_is_a_noop() {
+        let mut store = ScanStore::new("D:\\root", ScanMode::NtfsMft);
+        let sub = store.add_node(store.root_id(), "sub", NodeFlags::DIR, 0, 0, 10, 10, 10, 1);
+        let file = store.add_node(sub, "a.bin", NodeFlags::empty(), 100, 128, 10, 10, 10, 2);
+        store.finalize_aggregation();
+
+        store
+            .apply_filter(FilterSpec {
+                include_globs: vec!["*.bin".into()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        store.mark_hardlink_deduped(sub);
+        assert!(!store.node(sub).flags.contains(NodeFlags::HARDLINK_DEDUPED));
+        assert_eq!(store.node(sub).allocated_size, 128);
+        assert_eq!(store.node(store.root_id()).allocated_size, 128);
+        assert_eq!(store.node(file).allocated_size, 128);
+        assert_eq!(store.effective_sizes(store.root_id()), (100, 128, 1));
     }
 
     #[test]

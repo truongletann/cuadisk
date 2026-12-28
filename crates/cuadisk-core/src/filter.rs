@@ -345,17 +345,12 @@ impl FilterOverlay {
     }
 
     #[inline]
-    pub fn sizes(&self, id: NodeId) -> (u64, u64, u32) {
-        self.raw_sizes(id)
-    }
-
-    #[inline]
     pub(crate) fn is_folders_only(&self) -> bool {
         self.folders_only
     }
 
     #[inline]
-    pub(crate) fn raw_sizes(&self, id: NodeId) -> (u64, u64, u32) {
+    pub(crate) fn sizes(&self, id: NodeId) -> (u64, u64, u32) {
         let idx = id.index();
         (
             self.logical.get(idx).copied().unwrap_or(0),
@@ -583,6 +578,31 @@ mod tests {
         assert!(!store.is_node_visible(outer));
         assert!(!store.is_node_visible(root));
         assert_eq!(store.node(root).logical_size, 50);
+    }
+
+    #[test]
+    fn folders_only_effective_sizes_reflect_child_file_mutations() {
+        let mut store = ScanStore::new("D:\\root", ScanMode::Win32);
+        let root = store.root_id();
+        let target = store.add_node(root, "target", NodeFlags::DIR, 0, 0, 10, 10, 10, 0);
+        let a = store.add_node(target, "a.bin", NodeFlags::empty(), 300, 384, 10, 10, 10, 0);
+        let b = store.add_node(target, "b.bin", NodeFlags::empty(), 100, 128, 10, 10, 10, 0);
+        store.finalize_aggregation();
+
+        store
+            .apply_filter(FilterSpec {
+                include_globs: vec!["target".into()],
+                folders_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(store.effective_sizes(target), (400, 512, 2));
+
+        store.mark_hardlink_deduped(a);
+        assert_eq!(store.effective_sizes(target), (400, 128, 2));
+
+        store.tombstone_subtree(b);
+        assert_eq!(store.effective_sizes(target), (300, 0, 1));
     }
 
     #[test]
