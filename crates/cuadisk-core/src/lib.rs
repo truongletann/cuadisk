@@ -3,6 +3,7 @@ use thiserror::Error;
 pub mod bloat;
 pub mod drives;
 pub mod duplicates;
+pub mod export;
 pub mod file_ops;
 pub mod filter;
 pub mod owners;
@@ -22,6 +23,7 @@ pub use duplicates::{
     find_duplicates, find_duplicates_from_candidates, smart_select, DuplicateCandidate,
     DuplicateGroup, DuplicateProgress, HardlinkBatchOutcome, SmartSelectRule,
 };
+pub use export::{export_scan, import_wiztree_csv, ExportFormat, JsonExportDocument, JsonExportItem};
 pub use file_ops::{
     bulk_transfer, bulk_zip, delete_paths, open_in_explorer, open_terminal_at,
     show_properties_dialog, BatchOpReport, ConflictPolicy, DeleteMode, StructureMode,

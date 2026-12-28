@@ -14,6 +14,7 @@ import type {
   DriveInfo,
   DuplicateGroupDto,
   DuplicateProgressEvent,
+  ExportFormat,
   ExtensionBucketDto,
   FilterSpec,
   HardlinkGroupRequest,
@@ -335,6 +336,24 @@ export function compareSnapshot(
     baselinePath,
     currentScanId,
   });
+}
+
+export function exportReport(params: {
+  scanId: string;
+  scopeNodeId: number;
+  format: ExportFormat;
+  destPath?: string | null;
+}): Promise<string> {
+  return invoke<string>("export_report", {
+    scanId: params.scanId,
+    scopeNodeId: params.scopeNodeId,
+    format: params.format,
+    destPath: params.destPath ?? null,
+  });
+}
+
+export function importCsvScan(path: string): Promise<ScanSummaryDto> {
+  return invoke<ScanSummaryDto>("import_csv_scan", { path });
 }
 
 export function onScanProgress(

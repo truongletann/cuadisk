@@ -7,19 +7,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cuadisk_core::{
     bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
     compare_stores, compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
-    deduplicate_hardlink_detailed, delete_paths, find_dev_artifacts,
+    deduplicate_hardlink_detailed, delete_paths, export_scan, find_dev_artifacts,
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    inspect_bloat_from_cache, inspect_windows_bloat, list_drives, load_snapshot,
-    open_in_explorer, open_terminal_at, prepare_snapshot, scan_owners_from_candidates,
-    scan_targets, search_nodes_with_preset, show_properties_dialog, smart_select,
-    snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, BatchOpReport, BloatItemDto,
-    ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
-    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, FolderDeltaDto, NodeFlags, NodeId,
-    NodeRowDto, OwnerBucketDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress,
-    ScanStore, SearchPreset, SizeMode, SmartSelectRule, SnapshotMeta, SortColumn, SortDir,
-    StructureMode, TopChildPreview, TreemapRectDto,
+    import_wiztree_csv, inspect_bloat_from_cache, inspect_windows_bloat, list_drives,
+    load_snapshot, open_in_explorer, open_terminal_at, prepare_snapshot,
+    scan_owners_from_candidates, scan_targets, search_nodes_with_preset, show_properties_dialog,
+    smart_select, snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, BatchOpReport,
+    BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode,
+    DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto, FilterSpec,
+    FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult, ScanCancelToken,
+    ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode, SmartSelectRule,
+    SnapshotMeta, SortColumn, SortDir, StructureMode, TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -2286,6 +2286,64 @@ pub async fn compare_snapshot_cmd(
 }
 
 #[tauri::command]
+pub async fn export_report(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    format: ExportFormat,
+    dest_path: Option<String>,
+) -> CoreResult<String> {
+    let clean_dest = match dest_path {
+        Some(raw) => {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "export destination path is empty".into(),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let entry = state.get_scan(&scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        let scope = validate_scope(&store, scope_node_id)?;
+        export_scan(&store, scope, format, clean_dest.as_deref().map(Path::new))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("export report task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn import_csv_scan(
+    state: State<'_, AppState>,
+    path: String,
+) -> CoreResult<ScanSummaryDto> {
+    let clean_path = path.trim().to_owned();
+    if clean_path.is_empty() {
+        return Err(CoreError::InvalidInput("CSV path is empty".into()));
+    }
+    let store =
+        tauri::async_runtime::spawn_blocking(move || import_wiztree_csv(Path::new(&clean_path)))
+            .await
+            .map_err(|e| CoreError::Other(format!("import CSV task failed: {e}")))??;
+
+    let scan_id = state.alloc_scan_id();
+    let targets = vec![store.root_path().to_owned()];
+    let summary = build_scan_summary(&scan_id, &store, &targets, 0, true);
+    let entry = Arc::new(ScanEntry {
+        store: Arc::new(RwLock::new(store)),
+        targets,
+        exclude_patterns: Vec::new(),
+        elapsed_ms: AtomicU64::new(0),
+        is_snapshot: true,
+    });
+    write_unpoison(&state.scans).insert(scan_id, entry);
+    Ok(summary)
+}
+
+#[tauri::command]
 pub fn open_explorer(path: String) -> CoreResult<()> {
     open_in_explorer(&path)
 }
@@ -2900,5 +2958,36 @@ mod tests {
             .try_write()
             .expect("store lock must be released before bloat fallback disk checks");
         assert_eq!(cache.sizes.get(r"c:\hiberfil.sys"), Some(&4096));
+    }
+
+    #[test]
+    fn imported_csv_scan_entry_is_marked_snapshot_readonly_and_exports_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("cuadisk-cmd-csv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let csv_path = tmp.join("sample.csv");
+
+        let store = build_fixture_store();
+        export_scan(&store, store.root_id(), ExportFormat::WizTreeCsv, Some(&csv_path)).unwrap();
+        let imported = import_wiztree_csv(&csv_path).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let state = AppState::default();
+        let scan_id = state.alloc_scan_id();
+        let targets = vec![imported.root_path().to_owned()];
+        let summary = build_scan_summary(&scan_id, &imported, &targets, 0, true);
+        assert!(summary.is_snapshot);
+        assert_eq!(summary.mode, ScanMode::ImportedCsv);
+        assert_eq!(summary.total_logical_bytes, 1750);
+
+        let entry = Arc::new(ScanEntry {
+            store: Arc::new(RwLock::new(imported)),
+            targets,
+            exclude_patterns: Vec::new(),
+            elapsed_ms: AtomicU64::new(0),
+            is_snapshot: true,
+        });
+        write_unpoison(&state.scans).insert(scan_id.clone(), entry);
+        assert!(state.get_scan(&scan_id).unwrap().is_snapshot);
     }
 }

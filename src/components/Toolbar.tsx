@@ -2,7 +2,12 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   Camera,
   ChevronDown,
+  ClipboardCopy,
   Download,
+  FileCode,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
   Filter,
   FolderOpen,
   GitCompare,
@@ -17,6 +22,7 @@ import {
   SlidersHorizontal,
   Square,
   Sun,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -29,6 +35,8 @@ import { buildTabLabel, formatBytes, formatDate } from "../lib/format";
 import { t } from "../lib/i18n";
 import {
   compareSnapshot,
+  exportReport,
+  importCsvScan,
   isTauriRuntime,
   openSnapshotTab,
   pickOpenFile,
@@ -36,7 +44,7 @@ import {
   saveSnapshot,
 } from "../lib/ipc";
 import { getActiveTab, useAppStore } from "../store/appStore";
-import type { FilterSpec, FolderDeltaDto, UnitMode } from "../types/api";
+import type { ExportFormat, FilterSpec, FolderDeltaDto, UnitMode } from "../types/api";
 import { formatDeltaBytes, formatDeltaCount } from "./gridHelpers";
 
 export interface ToolbarProps {
@@ -109,6 +117,11 @@ export function Toolbar({
   const topChangesRef = useRef<HTMLDivElement>(null);
   const snapshotIncludeAllId = useId();
 
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [copiedTsv, setCopiedTsv] = useState(false);
+  const exportRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (dropdownOpenSignal > 0) {
       setDropdownOpen(true);
@@ -160,8 +173,29 @@ export function Toolbar({
   const canScan = selectedTargets.length > 0;
   const canFilter = Boolean(activeTab && activeTab.status === "ready" && onApplyFilter);
   const canSnapshotAction = Boolean(activeTab && activeTab.status === "ready");
+  const canExport = Boolean(activeTab && activeTab.status === "ready");
   const compareResult = activeTab?.compareResult ?? null;
   const filterActive = Boolean(activeTab?.summary?.hasFilter || activeTab?.activeFilter);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setExportOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportOpen]);
 
   useEffect(() => {
     if (!snapshotOpen) return;
@@ -216,18 +250,88 @@ export function Toolbar({
 
   useEffect(() => {
     setAdvOpen(false);
+    setExportOpen(false);
     setSnapshotOpen(false);
     setTopChangesOpen(false);
   }, [activeTab?.id]);
+
+  const safeBaseName = (fallback: string) => {
+    const cleaned = (activeTab?.label || fallback)
+      .replace(/[^a-zA-Z0-9._-]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    return cleaned || "cuadisk";
+  };
+
+  const handleExportFile = async (
+    format: Exclude<ExportFormat, "clipboardTsv">,
+    suffix: string,
+    filterName: string,
+    filterExt: string,
+  ) => {
+    if (!activeTab || !canExport || exportBusy || !isTauriRuntime()) return;
+    setExportBusy(true);
+    try {
+      const defaultName = `${safeBaseName("cuadisk")}${suffix}.${filterExt}`;
+      const destPath = await pickSaveFile(defaultName, filterName, filterExt);
+      if (!destPath) return;
+      await exportReport({
+        scanId: activeTab.scanId,
+        scopeNodeId: activeTab.activeScopeId,
+        format,
+        destPath,
+      });
+      setExportOpen(false);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleCopyTsv = async () => {
+    if (!activeTab || !canExport || exportBusy || !isTauriRuntime()) return;
+    setExportBusy(true);
+    try {
+      const tsv = await exportReport({
+        scanId: activeTab.scanId,
+        scopeNodeId: activeTab.activeScopeId,
+        format: "clipboardTsv",
+        destPath: null,
+      });
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(tsv);
+      }
+      setCopiedTsv(true);
+      window.setTimeout(() => setCopiedTsv(false), 1600);
+      setExportOpen(false);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleImportCsv = async () => {
+    if (exportBusy || !isTauriRuntime()) return;
+    setExportBusy(true);
+    try {
+      const csvPath = await pickOpenFile("CSV", "csv");
+      if (!csvPath) return;
+      const summary = await importCsvScan(csvPath);
+      useAppStore.getState().openCsvScanResult(summary);
+      setExportOpen(false);
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    } finally {
+      setExportBusy(false);
+    }
+  };
 
   const handleSaveSnapshot = async () => {
     if (!activeTab || !canSnapshotAction || snapshotBusy || !isTauriRuntime()) return;
     setSnapshotBusy(true);
     try {
-      const safeLabel = (activeTab.label || "snapshot")
-        .replace(/[^a-zA-Z0-9._-]+/g, "_")
-        .replace(/^_+|_+$/g, "");
-      const defaultName = `${safeLabel || "cuadisk"}-snapshot.cdsnap`;
+      const defaultName = `${safeBaseName("snapshot")}-snapshot.cdsnap`;
       const destPath = await pickSaveFile(defaultName, "cuadisk Snapshot", "cdsnap");
       if (!destPath) return;
       await saveSnapshot(activeTab.scanId, destPath, includeAllFiles);
@@ -772,16 +876,108 @@ export function Toolbar({
       </div>
 
       <div className="flex items-center gap-1 ml-auto">
-        <button
-          type="button"
-          className="fluent-btn fluent-btn-icon"
-          disabled={!onExportClick}
-          title={t(locale, "toolbar.exportHook")}
-          aria-label={t(locale, "action.export")}
-          onClick={onExportClick}
-        >
-          <Download size={13} />
-        </button>
+        <div className="relative" ref={exportRef}>
+          <button
+            type="button"
+            className="fluent-btn fluent-btn-icon"
+            title={copiedTsv ? t(locale, "export.copied") : t(locale, "toolbar.exportHook")}
+            aria-label={t(locale, "action.export")}
+            aria-expanded={exportOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              onExportClick?.();
+              setExportOpen((open) => !open);
+            }}
+          >
+            <Download size={13} />
+          </button>
+
+          {exportOpen && (
+            <div
+              role="dialog"
+              aria-label={t(locale, "export.title")}
+              className="fluent-popover"
+              style={{ left: "auto", right: 0, minWidth: 256, maxWidth: 310, padding: 8 }}
+            >
+              <div
+                className="flex items-center justify-between pb-1.5 mb-1.5 text-[11px] font-semibold"
+                style={{ borderBottom: "1px solid var(--border-subtle)" }}
+              >
+                <span>{t(locale, "export.title")}</span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canExport || exportBusy}
+                  onClick={() =>
+                    void handleExportFile("csvExcelBom", "", "CSV (UTF-8 BOM)", "csv")
+                  }
+                >
+                  <FileSpreadsheet size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "export.csvExcelBom")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canExport || exportBusy}
+                  onClick={() =>
+                    void handleExportFile("wizTreeCsv", "-wiztree", "WizTree CSV", "csv")
+                  }
+                >
+                  <FileText size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "export.wizTreeCsv")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canExport || exportBusy}
+                  onClick={() => void handleExportFile("json", "", "JSON", "json")}
+                >
+                  <FileJson size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "export.json")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canExport || exportBusy}
+                  onClick={() =>
+                    void handleExportFile("htmlReport", "-report", "HTML Report", "html")
+                  }
+                >
+                  <FileCode size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "export.htmlReport")}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={!canExport || exportBusy}
+                  onClick={() => void handleCopyTsv()}
+                >
+                  <ClipboardCopy size={13} style={{ color: "var(--accent-text)" }} />
+                  <span>{t(locale, "export.clipboardTsv")}</span>
+                </button>
+
+                <div className="fluent-menu-sep" />
+
+                <button
+                  type="button"
+                  className="fluent-menu-item"
+                  disabled={exportBusy}
+                  onClick={() => void handleImportCsv()}
+                >
+                  <Upload size={13} style={{ color: "var(--status-warn)" }} />
+                  <span>{t(locale, "export.importCsv")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="relative" ref={snapshotRef}>
           <button

@@ -93,6 +93,7 @@ export interface AppStoreState {
   setTabSummary: (tabId: string, summary: ScanSummaryDto) => void;
   setTabFilter: (tabId: string, filter: FilterSpec | null) => void;
   openSnapshotResult: (result: OpenSnapshotTabResult) => string;
+  openCsvScanResult: (summary: ScanSummaryDto) => string;
   setCompareResult: (tabId: string, compareResult: SnapshotCompareResult | null) => void;
   clearCompareResult: (tabId: string) => void;
   bumpDataVersion: (tabId: string) => void;
@@ -476,6 +477,38 @@ function createActions(): Omit<
         dataVersion: 0,
         isSnapshot: true,
         snapshotMeta: meta,
+        compareResult: null,
+      };
+      updateState((prev) => ({
+        tabs: [...prev.tabs, tab],
+        activeTabId: tab.id,
+        toastError: null,
+      }));
+      return tab.id;
+    },
+
+    openCsvScanResult: (summary) => {
+      const tab: ScanTabState = {
+        id: summary.scanId,
+        scanId: summary.scanId,
+        label: buildTabLabel(summary.targets, summary.rootPath),
+        targets: summary.targets,
+        rootPath: summary.rootPath,
+        mode: summary.mode,
+        status: "ready",
+        errorMessage: null,
+        progress: null,
+        summary: { ...summary, isSnapshot: true },
+        activeScopeId: summary.rootId,
+        scopeParents: {},
+        scopePaths: {},
+        activeFilter: null,
+        selectedNodeIds: [],
+        selectedBytes: 0,
+        elapsedMs: summary.elapsedMs,
+        dataVersion: 0,
+        isSnapshot: true,
+        snapshotMeta: null,
         compareResult: null,
       };
       updateState((prev) => ({

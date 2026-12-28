@@ -320,6 +320,13 @@ export type BloatAction =
   | { kind: "launchTool"; value: string }
   | { kind: "copyCommand"; value: string };
 
+export type ExportFormat =
+  | "csvExcelBom"
+  | "wizTreeCsv"
+  | "json"
+  | "htmlReport"
+  | "clipboardTsv";
+
 export interface BloatItemDto {
   id: string;
   title: string;

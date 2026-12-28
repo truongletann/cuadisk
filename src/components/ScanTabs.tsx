@@ -1,4 +1,4 @@
-import { Camera, Folder, HardDrive, Layers, Plus, X } from "lucide-react";
+import { Camera, FileSpreadsheet, Folder, HardDrive, Layers, Plus, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useAppStore } from "../store/appStore";
@@ -52,7 +52,9 @@ export function ScanTabs({ onCloseTab, onNewScan }: ScanTabsProps) {
             }}
           >
             <span className="status-dot" data-state={tab.status} />
-            {tab.isSnapshot ? (
+            {tab.mode === "importedCsv" ? (
+              <FileSpreadsheet size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+            ) : tab.isSnapshot ? (
               <Camera size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
             ) : isCombined ? (
               <Layers size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
@@ -62,11 +64,15 @@ export function ScanTabs({ onCloseTab, onNewScan }: ScanTabsProps) {
               <Folder size={12} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
             )}
             <span className="overflow-hidden text-ellipsis">{tab.label}</span>
-            {tab.isSnapshot && (
+            {tab.mode === "importedCsv" ? (
+              <span className="fluent-badge fluent-badge-accent">
+                {t(locale, "csv.badge")}
+              </span>
+            ) : tab.isSnapshot ? (
               <span className="fluent-badge fluent-badge-accent">
                 {t(locale, "snapshot.badge")}
               </span>
-            )}
+            ) : null}
             {totalBytes > 0 && (
               <span
                 className="num"

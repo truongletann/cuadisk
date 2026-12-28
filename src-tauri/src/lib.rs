@@ -41,6 +41,8 @@ pub fn run() {
             commands::save_snapshot_cmd,
             commands::open_snapshot_tab,
             commands::compare_snapshot_cmd,
+            commands::export_report,
+            commands::import_csv_scan,
             commands::get_windows_bloat,
             commands::launch_windows_tool,
         ])
