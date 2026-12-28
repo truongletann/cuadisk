@@ -1,0 +1,1184 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use cuadisk_core::{
+    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap, delete_paths,
+    find_dev_artifacts, get_age_distribution as core_get_age_distribution,
+    get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
+    get_tree_children as core_get_tree_children, list_drives, open_in_explorer, open_terminal_at,
+    scan_targets, search_nodes_with_preset, show_properties_dialog, AgeBucketDto, BatchOpReport,
+    ChartSliceDto, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto, DriveInfo,
+    ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto, PageResult, ScanCancelToken,
+    ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode, SortColumn, SortDir,
+    TopChildPreview, TreemapRectDto,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, State};
+
+const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
+
+pub struct ScanEntry {
+    pub store: Arc<RwLock<ScanStore>>,
+    pub targets: Vec<String>,
+    pub exclude_patterns: Vec<String>,
+    pub elapsed_ms: AtomicU64,
+}
+
+#[derive(Default)]
+pub struct AppState {
+    next_scan_id: AtomicU64,
+    next_op_id: AtomicU64,
+    scans: RwLock<HashMap<String, Arc<ScanEntry>>>,
+    active_scans: RwLock<HashMap<String, ScanCancelToken>>,
+}
+
+impl AppState {
+    fn alloc_scan_id(&self) -> String {
+        let id = self.next_scan_id.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("scan-{id}")
+    }
+
+    fn alloc_op_id(&self) -> String {
+        let id = self.next_op_id.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("op-{id}")
+    }
+
+    fn get_scan(&self, scan_id: &str) -> CoreResult<Arc<ScanEntry>> {
+        read_unpoison(&self.scans)
+            .get(scan_id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("scan '{scan_id}' not found")))
+    }
+
+    fn register_active_scan(&self, scan_id: String, token: ScanCancelToken) {
+        if let Some(prev) = write_unpoison(&self.active_scans).insert(scan_id, token) {
+            prev.cancel();
+        }
+    }
+
+    fn finish_scan_if_open(&self, scan_id: &str, entry: Arc<ScanEntry>) -> bool {
+        let mut active = write_unpoison(&self.active_scans);
+        if active.remove(scan_id).is_some() {
+            write_unpoison(&self.scans).insert(scan_id.to_owned(), entry);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_active_scan(&self, scan_id: &str) {
+        write_unpoison(&self.active_scans).remove(scan_id);
+    }
+
+    fn cancel_scan_token(&self, scan_id: &str) -> bool {
+        if let Some(token) = read_unpoison(&self.active_scans).get(scan_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn close_scan_entry(&self, scan_id: &str) -> bool {
+        let cancelled = if let Some(token) = write_unpoison(&self.active_scans).remove(scan_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        };
+        let removed = write_unpoison(&self.scans).remove(scan_id).is_some();
+        cancelled || removed
+    }
+}
+
+fn read_unpoison<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write_unpoison<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+struct ActiveScanGuard<'a> {
+    state: &'a AppState,
+    scan_id: String,
+}
+
+impl Drop for ActiveScanGuard<'_> {
+    fn drop(&mut self) {
+        self.state.clear_active_scan(&self.scan_id);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanSummaryDto {
+    pub scan_id: String,
+    pub root_path: String,
+    pub targets: Vec<String>,
+    pub mode: ScanMode,
+    pub root_id: u32,
+    pub total_files: u64,
+    pub total_folders: u64,
+    pub total_logical_bytes: u64,
+    pub total_allocated_bytes: u64,
+    pub elapsed_ms: u64,
+    pub has_filter: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub scan_id: String,
+    pub mode: ScanMode,
+    pub files_scanned: u64,
+    pub folders_scanned: u64,
+    pub bytes_scanned: u64,
+    pub elapsed_ms: u64,
+    pub top_children: Vec<TopChildPreview>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanErrorEvent {
+    pub scan_id: String,
+    pub cancelled: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsProgressEvent {
+    pub op_id: String,
+    pub operation: String,
+    pub scan_id: String,
+    pub processed: usize,
+    pub total: usize,
+    pub freed_bytes: u64,
+    pub current_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteNodesResult {
+    pub report: BatchOpReport,
+    pub tombstoned_node_ids: Vec<u32>,
+    pub summary: ScanSummaryDto,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DeleteTargetPlan {
+    paths: Vec<String>,
+    node_entries: Vec<(u32, String, String)>,
+}
+
+fn current_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let slashes = stripped.replace('/', "\\");
+    let is_drive_root = slashes.len() == 3
+        && slashes.as_bytes()[0].is_ascii_alphabetic()
+        && slashes.as_bytes()[1] == b':'
+        && slashes.as_bytes()[2] == b'\\';
+    let normalized = if is_drive_root {
+        slashes
+    } else {
+        slashes.trim_end_matches('\\').to_owned()
+    };
+    normalized.to_lowercase()
+}
+
+fn build_scan_summary(
+    scan_id: &str,
+    store: &ScanStore,
+    targets: &[String],
+    elapsed_ms: u64,
+) -> ScanSummaryDto {
+    let root = store.root_id();
+    let (total_logical_bytes, total_allocated_bytes, total_files) = store.effective_sizes(root);
+    let total_folders = if root.is_some() && root.index() < store.len() {
+        store.node(root).folder_count as u64
+    } else {
+        0
+    };
+    ScanSummaryDto {
+        scan_id: scan_id.to_owned(),
+        root_path: store.root_path().to_owned(),
+        targets: targets.to_vec(),
+        mode: store.scan_mode(),
+        root_id: root.0,
+        total_files: total_files as u64,
+        total_folders,
+        total_logical_bytes,
+        total_allocated_bytes,
+        elapsed_ms,
+        has_filter: store.active_filter().is_some(),
+    }
+}
+
+fn resolve_delete_plan(
+    store: &ScanStore,
+    node_ids: &[u32],
+    extra_paths: &[String],
+) -> DeleteTargetPlan {
+    let mut plan = DeleteTargetPlan::default();
+    let mut seen_nodes = HashSet::new();
+    let mut seen_keys = HashSet::new();
+
+    for &raw_id in node_ids {
+        if !seen_nodes.insert(raw_id) {
+            continue;
+        }
+        let id = NodeId(raw_id);
+        if id.is_none() || id.index() >= store.len() || store.node(id).is_tombstoned() {
+            continue;
+        }
+        let path = store.node_path(id);
+        if path.trim().is_empty() {
+            continue;
+        }
+        let key = normalize_path_key(&path);
+        plan.node_entries.push((raw_id, path.clone(), key.clone()));
+        if seen_keys.insert(key) {
+            plan.paths.push(path);
+        }
+    }
+
+    for extra in extra_paths {
+        let trimmed = extra.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = normalize_path_key(trimmed);
+        if seen_keys.insert(key) {
+            plan.paths.push(trimmed.to_owned());
+        }
+    }
+
+    plan
+}
+
+fn tombstone_deleted_nodes(
+    store: &mut ScanStore,
+    plan: &DeleteTargetPlan,
+    report: &BatchOpReport,
+    cancelled: bool,
+) -> Vec<u32> {
+    let failed_keys: HashSet<String> = report
+        .errors
+        .iter()
+        .map(|(path, _)| normalize_path_key(path))
+        .collect();
+    let trust_non_failed = !cancelled
+        && report.succeeded.saturating_add(report.errors.len()) >= plan.paths.len();
+
+    let mut tombstoned = Vec::new();
+    for (node_id, path, key) in &plan.node_entries {
+        if failed_keys.contains(key) {
+            continue;
+        }
+        if !trust_non_failed && Path::new(path).exists() {
+            continue;
+        }
+        let id = NodeId(*node_id);
+        if id.is_some() && id.index() < store.len() && !store.node(id).is_tombstoned() {
+            store.tombstone_subtree(id);
+            tombstoned.push(*node_id);
+        }
+    }
+    tombstoned
+}
+
+fn splice_branch_into_store(
+    store: &mut ScanStore,
+    target_id: NodeId,
+    branch: &ScanStore,
+) -> CoreResult<()> {
+    if target_id.is_none() || target_id.index() >= store.len() {
+        return Err(CoreError::NotFound(format!(
+            "node {} not found",
+            target_id.0
+        )));
+    }
+    if store.node(target_id).is_tombstoned() || !store.node(target_id).is_dir() {
+        return Err(CoreError::InvalidInput(format!(
+            "node {} is not an active directory",
+            target_id.0
+        )));
+    }
+
+    let old_children: Vec<NodeId> = store.children_of(target_id).collect();
+    for child in old_children {
+        store.tombstone_subtree(child);
+    }
+
+    let branch_root = branch.root_id();
+    let src_root = branch.node(branch_root);
+    {
+        let dst_root = store.node_mut(target_id);
+        dst_root.mtime_secs = src_root.mtime_secs;
+        dst_root.ctime_secs = src_root.ctime_secs;
+        dst_root.atime_secs = src_root.atime_secs;
+    }
+
+    let mut stack = vec![(branch_root, target_id)];
+    while let Some((src_parent, dst_parent)) = stack.pop() {
+        for src_child in branch.children_of(src_parent) {
+            let node = branch.node(src_child);
+            if node.is_tombstoned() {
+                continue;
+            }
+            let flags = node.flags.difference(NodeFlags::TOMBSTONED);
+            let dst_child = store.add_node(
+                dst_parent,
+                branch.name(src_child),
+                flags,
+                node.logical_size,
+                node.allocated_size,
+                node.mtime_secs,
+                node.ctime_secs,
+                node.atime_secs,
+                node.frn,
+            );
+            if node.is_dir() {
+                stack.push((src_child, dst_child));
+            }
+        }
+    }
+
+    store.finalize_aggregation();
+    Ok(())
+}
+
+fn validate_scope(store: &ScanStore, node_id: u32) -> CoreResult<NodeId> {
+    let id = NodeId(node_id);
+    if id.is_none() || id.index() >= store.len() || store.node(id).is_tombstoned() {
+        return Err(CoreError::NotFound(format!("node {node_id} not found")));
+    }
+    Ok(id)
+}
+
+#[cfg(windows)]
+fn is_process_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let res = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+    };
+    let _ = unsafe { CloseHandle(token) };
+    res.is_ok() && elevation.TokenIsElevated != 0
+}
+
+#[cfg(not(windows))]
+fn is_process_elevated() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn launch_elevated_self() -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe().map_err(|e| format!("failed to get executable path: {e}"))?;
+    let exe_wide: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let verb_wide = to_wide_null("runas");
+
+    let handle = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_wide.as_ptr()),
+            PCWSTR(exe_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = handle.0 as isize;
+    if code <= 32 {
+        if code == 5 {
+            return Err("UAC elevation was cancelled or denied".into());
+        }
+        return Err(format!("failed to relaunch as administrator (code {code})"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_elevated_self() -> Result<(), String> {
+    Err("UAC elevation is only supported on Windows".into())
+}
+
+#[cfg(windows)]
+fn open_folder_dialog() -> Result<Option<String>, String> {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+        SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr != S_OK && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        return Err(format!("COM initialization failed (0x{:08x})", hr.0 as u32));
+    }
+    let _guard = ComGuard(hr == S_OK || hr == S_FALSE);
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("failed to create folder dialog: {e}"))?;
+    let opts = unsafe { dialog.GetOptions() }
+        .map_err(|e| format!("failed to read dialog options: {e}"))?;
+    unsafe { dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST) }
+        .map_err(|e| format!("failed to configure folder dialog: {e}"))?;
+
+    if let Err(err) = unsafe { dialog.Show(None) } {
+        if err.code() == ERROR_CANCELLED.to_hresult() {
+            return Ok(None);
+        }
+        return Err(format!("folder dialog failed: {err}"));
+    }
+
+    let item = unsafe { dialog.GetResult() }
+        .map_err(|e| format!("failed to read selected folder: {e}"))?;
+    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+        .map_err(|e| format!("failed to resolve selected folder path: {e}"))?;
+
+    let mut len = 0usize;
+    unsafe {
+        while *raw.0.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw.0, len);
+        let path = String::from_utf16_lossy(slice);
+        CoTaskMemFree(Some(raw.0.cast()));
+        Ok(Some(path))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_folder_dialog() -> Result<Option<String>, String> {
+    Err("native folder picker is only supported on Windows".into())
+}
+
+#[tauri::command]
+pub fn is_elevated() -> bool {
+    is_process_elevated()
+}
+
+#[tauri::command]
+pub fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    launch_elevated_self()?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_folder() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(open_folder_dialog)
+        .await
+        .map_err(|e| format!("folder picker task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_drives() -> CoreResult<Vec<DriveInfo>> {
+    tauri::async_runtime::spawn_blocking(list_drives)
+        .await
+        .map_err(|e| CoreError::Other(format!("drive listing task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn start_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    targets: Vec<String>,
+    prefer_mft: Option<bool>,
+    exclude_rules: Option<Vec<String>>,
+) -> CoreResult<String> {
+    let cleaned_targets: Vec<String> = targets
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cleaned_targets.is_empty() {
+        return Err(CoreError::InvalidInput("no scan targets provided".into()));
+    }
+
+    let prefer_mft = prefer_mft.unwrap_or(true);
+    let exclude_patterns: Vec<String> = exclude_rules
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let scan_id = state.alloc_scan_id();
+    let cancel = ScanCancelToken::new();
+    state.register_active_scan(scan_id.clone(), cancel.clone());
+
+    let opts = ScanOptions {
+        targets: cleaned_targets.clone(),
+        prefer_mft,
+        exclude_patterns: exclude_patterns.clone(),
+    };
+    let worker_scan_id = scan_id.clone();
+    let worker_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+
+        let started = Instant::now();
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        let progress_app = worker_app.clone();
+        let progress_scan_id = worker_scan_id.clone();
+
+        let result = scan_targets(&opts, &cancel, |p: ScanProgress| {
+            let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() >= PROGRESS_THROTTLE {
+                *last = Instant::now();
+                let _ = progress_app.emit(
+                    "scan:progress",
+                    ScanProgressEvent {
+                        scan_id: progress_scan_id.clone(),
+                        mode: p.mode,
+                        files_scanned: p.files_scanned,
+                        folders_scanned: p.folders_scanned,
+                        bytes_scanned: p.bytes_scanned,
+                        elapsed_ms: p.elapsed_ms,
+                        top_children: p.top_children,
+                    },
+                );
+            }
+        });
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let app_state = worker_app.state::<AppState>();
+
+        match result {
+            Ok(store) => {
+                let summary =
+                    build_scan_summary(&worker_scan_id, &store, &cleaned_targets, elapsed_ms);
+                let entry = Arc::new(ScanEntry {
+                    store: Arc::new(RwLock::new(store)),
+                    targets: cleaned_targets,
+                    exclude_patterns,
+                    elapsed_ms: AtomicU64::new(elapsed_ms),
+                });
+                if !cancel.is_cancelled() && app_state.finish_scan_if_open(&worker_scan_id, entry) {
+                    let _ = worker_app.emit("scan:complete", summary);
+                } else {
+                    app_state.clear_active_scan(&worker_scan_id);
+                }
+            }
+            Err(err) => {
+                app_state.clear_active_scan(&worker_scan_id);
+                let cancelled = matches!(err, CoreError::Cancelled);
+                let _ = worker_app.emit(
+                    "scan:error",
+                    ScanErrorEvent {
+                        scan_id: worker_scan_id,
+                        cancelled,
+                        message: err.to_string(),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(scan_id)
+}
+
+#[tauri::command]
+pub fn cancel_scan(state: State<'_, AppState>, scan_id: String) -> bool {
+    state.cancel_scan_token(&scan_id)
+}
+
+#[tauri::command]
+pub async fn rescan_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_id: u32,
+) -> CoreResult<ScanSummaryDto> {
+    let entry = state.get_scan(&scan_id)?;
+    let (is_root, targets, branch_path, active_filter, exclude_patterns) = {
+        let store = read_unpoison(&entry.store);
+        let id = validate_scope(&store, node_id)?;
+        if !store.node(id).is_dir() {
+            return Err(CoreError::InvalidInput(format!(
+                "node {node_id} is not a directory"
+            )));
+        }
+        let is_root = id == store.root_id();
+        let path = store.node_path(id);
+        let targets = if is_root {
+            entry.targets.clone()
+        } else {
+            vec![path.clone()]
+        };
+        (
+            is_root,
+            targets,
+            path,
+            store.active_filter().cloned(),
+            entry.exclude_patterns.clone(),
+        )
+    };
+
+    let cancel = ScanCancelToken::new();
+    state.register_active_scan(scan_id.clone(), cancel.clone());
+    let _active_guard = ActiveScanGuard {
+        state: &state,
+        scan_id: scan_id.clone(),
+    };
+
+    let opts = ScanOptions {
+        targets: targets.clone(),
+        prefer_mft: is_root || is_single_drive_root(&branch_path),
+        exclude_patterns,
+    };
+    let progress_app = app.clone();
+    let progress_scan_id = scan_id.clone();
+
+    let (mut branch_store, elapsed_ms) = tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        let store = scan_targets(&opts, &cancel, |p: ScanProgress| {
+            let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() >= PROGRESS_THROTTLE {
+                *last = Instant::now();
+                let _ = progress_app.emit(
+                    "scan:progress",
+                    ScanProgressEvent {
+                        scan_id: progress_scan_id.clone(),
+                        mode: p.mode,
+                        files_scanned: p.files_scanned,
+                        folders_scanned: p.folders_scanned,
+                        bytes_scanned: p.bytes_scanned,
+                        elapsed_ms: p.elapsed_ms,
+                        top_children: p.top_children,
+                    },
+                );
+            }
+        })?;
+        Ok::<(ScanStore, u64), CoreError>((store, started.elapsed().as_millis() as u64))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("rescan task failed: {e}")))??;
+
+    let summary = {
+        let mut store = write_unpoison(&entry.store);
+        if is_root {
+            if let Some(filter) = active_filter {
+                let _ = branch_store.apply_filter(filter);
+            }
+            *store = branch_store;
+            entry.elapsed_ms.store(elapsed_ms, Ordering::Relaxed);
+        } else {
+            splice_branch_into_store(&mut store, NodeId(node_id), &branch_store)?;
+            entry.elapsed_ms.store(elapsed_ms, Ordering::Relaxed);
+        }
+        build_scan_summary(&scan_id, &store, &entry.targets, elapsed_ms)
+    };
+
+    if state.get_scan(&scan_id).is_ok() {
+        let _ = app.emit("scan:complete", summary.clone());
+    }
+    Ok(summary)
+}
+
+fn is_single_drive_root(path: &str) -> bool {
+    let trimmed = path.trim().replace('/', "\\");
+    trimmed.len() == 3
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && trimmed.as_bytes()[2] == b'\\'
+}
+
+#[tauri::command]
+pub fn close_scan(state: State<'_, AppState>, scan_id: String) -> bool {
+    state.close_scan_entry(&scan_id)
+}
+
+#[tauri::command]
+pub async fn set_tree_filter(
+    state: State<'_, AppState>,
+    scan_id: String,
+    filter_spec: FilterSpec,
+) -> CoreResult<ScanSummaryDto> {
+    let entry = state.get_scan(&scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = write_unpoison(&entry.store);
+        if filter_spec.is_empty() {
+            store.clear_filter();
+        } else {
+            store.apply_filter(filter_spec)?;
+        }
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("filter task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn clear_tree_filter(state: State<'_, AppState>, scan_id: String) -> CoreResult<ScanSummaryDto> {
+    let entry = state.get_scan(&scan_id)?;
+    let mut store = write_unpoison(&entry.store);
+    store.clear_filter();
+    let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+    Ok(build_scan_summary(&scan_id, &store, &entry.targets, elapsed))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn get_tree_children(
+    state: State<'_, AppState>,
+    scan_id: String,
+    parent_id: u32,
+    sort_by: Option<SortColumn>,
+    sort_dir: Option<SortDir>,
+    size_mode: Option<SizeMode>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> CoreResult<PageResult<NodeRowDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_get_tree_children(
+        &store,
+        NodeId(parent_id),
+        sort_by.unwrap_or_default(),
+        sort_dir.unwrap_or_default(),
+        size_mode.unwrap_or_default(),
+        offset.unwrap_or(0),
+        limit.unwrap_or(500),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn get_file_view(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    query: Option<String>,
+    sort_by: Option<SortColumn>,
+    sort_dir: Option<SortDir>,
+    size_mode: Option<SizeMode>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> CoreResult<PageResult<NodeRowDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_get_file_view(
+        &store,
+        NodeId(scope_node_id),
+        query.as_deref(),
+        sort_by.unwrap_or_default(),
+        sort_dir.unwrap_or_default(),
+        size_mode.unwrap_or_default(),
+        offset.unwrap_or(0),
+        limit.unwrap_or(500),
+    ))
+}
+
+#[tauri::command]
+pub fn get_extensions_summary(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    size_mode: Option<SizeMode>,
+) -> CoreResult<Vec<ExtensionBucketDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_get_extensions_summary(
+        &store,
+        NodeId(scope_node_id),
+        size_mode.unwrap_or_default(),
+    ))
+}
+
+#[tauri::command]
+pub fn get_age_distribution(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    date_field: Option<DateField>,
+    size_mode: Option<SizeMode>,
+) -> CoreResult<Vec<AgeBucketDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_get_age_distribution(
+        &store,
+        NodeId(scope_node_id),
+        date_field.unwrap_or_default(),
+        size_mode.unwrap_or_default(),
+        current_epoch_secs(),
+    ))
+}
+
+#[tauri::command]
+pub fn compute_charts(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    size_mode: Option<SizeMode>,
+    top_n: Option<usize>,
+) -> CoreResult<Vec<ChartSliceDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_compute_charts(
+        &store,
+        NodeId(scope_node_id),
+        size_mode.unwrap_or_default(),
+        top_n.unwrap_or(12),
+    ))
+}
+
+#[tauri::command]
+pub fn compute_treemap(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    width: f32,
+    height: f32,
+    size_mode: Option<SizeMode>,
+    max_rects: Option<usize>,
+) -> CoreResult<Vec<TreemapRectDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    Ok(core_compute_treemap(
+        &store,
+        NodeId(scope_node_id),
+        width,
+        height,
+        size_mode.unwrap_or_default(),
+        max_rects.unwrap_or(1200),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn search_nodes(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    preset: Option<SearchPreset>,
+    search_spec: Option<FilterSpec>,
+    sort_by: Option<SortColumn>,
+    sort_dir: Option<SortDir>,
+    size_mode: Option<SizeMode>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> CoreResult<PageResult<NodeRowDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let store = read_unpoison(&entry.store);
+    let spec = search_spec.unwrap_or_default();
+    Ok(search_nodes_with_preset(
+        &store,
+        NodeId(scope_node_id),
+        preset.unwrap_or_default(),
+        &spec,
+        sort_by.unwrap_or_default(),
+        sort_dir.unwrap_or_default(),
+        size_mode.unwrap_or_default(),
+        offset.unwrap_or(0),
+        limit.unwrap_or(500),
+    ))
+}
+
+#[tauri::command]
+pub async fn get_dev_sweeper_items(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    stale_days: Option<u32>,
+    include_global_caches: Option<bool>,
+) -> CoreResult<Vec<DevArtifactDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let stale_days = stale_days.unwrap_or(30);
+    let include_global = include_global_caches.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        Ok(find_dev_artifacts(
+            &store,
+            NodeId(scope_node_id),
+            current_epoch_secs(),
+            stale_days,
+            include_global,
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("dev sweeper task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn delete_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_ids: Vec<u32>,
+    extra_paths: Option<Vec<String>>,
+    mode: DeleteMode,
+) -> CoreResult<DeleteNodesResult> {
+    let entry = state.get_scan(&scan_id)?;
+    let extra_paths = extra_paths.unwrap_or_default();
+    let plan = {
+        let store = read_unpoison(&entry.store);
+        resolve_delete_plan(&store, &node_ids, &extra_paths)
+    };
+
+    if plan.paths.is_empty() {
+        let store = read_unpoison(&entry.store);
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        return Ok(DeleteNodesResult {
+            report: BatchOpReport::default(),
+            tombstoned_node_ids: Vec::new(),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+        });
+    }
+
+    let op_id = state.alloc_op_id();
+    let cancel = ScanCancelToken::new();
+    let total = plan.paths.len();
+    let paths_for_worker = plan.paths.clone();
+    let cancel_for_worker = cancel.clone();
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        delete_paths(
+            &paths_for_worker,
+            mode,
+            &cancel_for_worker,
+            |processed, freed_bytes, current_path| {
+                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let is_edge = processed == 0 || processed >= total;
+                if is_edge || last.elapsed() >= PROGRESS_THROTTLE {
+                    *last = Instant::now();
+                    let _ = worker_app.emit(
+                        "ops:progress",
+                        OpsProgressEvent {
+                            op_id: op_id.clone(),
+                            operation: "delete".into(),
+                            scan_id: worker_scan_id.clone(),
+                            processed,
+                            total,
+                            freed_bytes,
+                            current_path: current_path.to_owned(),
+                        },
+                    );
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("delete task failed: {e}")))?;
+
+    let (tombstoned_node_ids, summary) = {
+        let mut store = write_unpoison(&entry.store);
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report, cancel.is_cancelled());
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed);
+        (tombstoned, summary)
+    };
+
+    Ok(DeleteNodesResult {
+        report,
+        tombstoned_node_ids,
+        summary,
+    })
+}
+
+#[tauri::command]
+pub fn open_explorer(path: String) -> CoreResult<()> {
+    open_in_explorer(&path)
+}
+
+#[tauri::command]
+pub fn open_terminal(path: String) -> CoreResult<()> {
+    open_terminal_at(&path)
+}
+
+#[tauri::command]
+pub fn show_properties(path: String) -> CoreResult<()> {
+    show_properties_dialog(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_fixture_store() -> ScanStore {
+        let mut store = ScanStore::new(r"D:\root", ScanMode::Win32);
+        let root = store.root_id();
+        let proj = store.add_node(root, "proj", NodeFlags::DIR, 0, 0, 100, 100, 100, 1);
+        store.add_node(proj, "a.bin", NodeFlags::empty(), 1000, 4096, 100, 100, 100, 2);
+        store.add_node(proj, "b.tmp", NodeFlags::empty(), 500, 4096, 110, 110, 110, 3);
+        let other = store.add_node(root, "other", NodeFlags::DIR, 0, 0, 90, 90, 90, 4);
+        store.add_node(other, "keep.txt", NodeFlags::empty(), 250, 4096, 90, 90, 90, 5);
+        store.finalize_aggregation();
+        store
+    }
+
+    #[test]
+    fn normalize_path_key_strips_extended_prefixes_and_trailing_slashes() {
+        assert_eq!(normalize_path_key(r"\\?\C:\Foo\Bar\"), r"c:\foo\bar");
+        assert_eq!(normalize_path_key("D:/"), r"d:\");
+        assert_eq!(normalize_path_key(r"\\?\UNC\server\share\dir\"), r"\\server\share\dir");
+    }
+
+    #[test]
+    fn app_state_registers_looks_up_and_closes_scans() {
+        let state = AppState::default();
+        let id = state.alloc_scan_id();
+        assert_eq!(id, "scan-1");
+        let token = ScanCancelToken::new();
+        state.register_active_scan(id.clone(), token.clone());
+        let entry = Arc::new(ScanEntry {
+            store: Arc::new(RwLock::new(build_fixture_store())),
+            targets: vec![r"D:\root".into()],
+            exclude_patterns: Vec::new(),
+            elapsed_ms: AtomicU64::new(42),
+        });
+        assert!(state.finish_scan_if_open(&id, entry));
+
+        assert!(state.get_scan(&id).is_ok());
+        assert!(state.close_scan_entry(&id));
+        // Completed scan already released its active token; closing removes the store only.
+        assert!(!token.is_cancelled());
+        assert!(state.get_scan(&id).is_err());
+        assert!(!state.close_scan_entry(&id));
+
+        // Closing an in-flight scan cancels its token and prevents late re-insertion.
+        let id2 = state.alloc_scan_id();
+        let token2 = ScanCancelToken::new();
+        state.register_active_scan(id2.clone(), token2.clone());
+        assert!(state.close_scan_entry(&id2));
+        assert!(token2.is_cancelled());
+        let late_entry = Arc::new(ScanEntry {
+            store: Arc::new(RwLock::new(build_fixture_store())),
+            targets: vec![r"D:\root".into()],
+            exclude_patterns: Vec::new(),
+            elapsed_ms: AtomicU64::new(10),
+        });
+        assert!(!state.finish_scan_if_open(&id2, late_entry));
+        assert!(state.get_scan(&id2).is_err());
+    }
+
+    #[test]
+    fn delete_plan_dedupes_and_tombstones_only_successful_nodes() {
+        let mut store = build_fixture_store();
+        let root = store.root_id();
+        let proj = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "proj")
+            .unwrap();
+        let a_id = store
+            .children_of(proj)
+            .find(|&id| store.name(id) == "a.bin")
+            .unwrap();
+        let b_id = store
+            .children_of(proj)
+            .find(|&id| store.name(id) == "b.tmp")
+            .unwrap();
+
+        let plan = resolve_delete_plan(
+            &store,
+            &[a_id.0, a_id.0, b_id.0],
+            &[r"D:\global-cache\npm".into(), r"D:\root\proj\a.bin".into()],
+        );
+        assert_eq!(plan.paths.len(), 3);
+
+        let report = BatchOpReport {
+            succeeded: 2,
+            freed_bytes: 1000,
+            bytes_processed: 1000,
+            errors: vec![(r"\\?\d:\root\proj\b.tmp\".into(), "access denied".into())],
+        };
+
+        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report, false);
+        assert_eq!(tombstoned, vec![a_id.0]);
+        assert!(store.node(a_id).is_tombstoned());
+        assert!(!store.node(b_id).is_tombstoned());
+        assert_eq!(store.node(root).logical_size, 750);
+    }
+
+    #[test]
+    fn splice_branch_replaces_children_and_updates_ancestor_sizes() {
+        let mut store = build_fixture_store();
+        let root = store.root_id();
+        let proj = store
+            .children_of(root)
+            .find(|&id| store.name(id) == "proj")
+            .unwrap();
+
+        let mut filter = FilterSpec::default();
+        filter.include_globs.push("*.bin".into());
+        store.apply_filter(filter).unwrap();
+        assert_eq!(store.effective_sizes(root).0, 1000);
+
+        let mut branch = ScanStore::new(r"D:\root\proj", ScanMode::Win32);
+        let b_root = branch.root_id();
+        branch.add_node(b_root, "new.bin", NodeFlags::empty(), 2000, 4096, 200, 200, 200, 9);
+        branch.add_node(b_root, "note.txt", NodeFlags::empty(), 300, 4096, 200, 200, 200, 10);
+        branch.finalize_aggregation();
+
+        splice_branch_into_store(&mut store, proj, &branch).unwrap();
+        assert_eq!(store.node(root).logical_size, 2550);
+        assert_eq!(store.effective_sizes(root).0, 2000);
+    }
+}

@@ -1,0 +1,208 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AgeBucketDto,
+  ChartSliceDto,
+  DateField,
+  DeleteMode,
+  DeleteNodesResult,
+  DevArtifactDto,
+  DriveInfo,
+  ExtensionBucketDto,
+  FilterSpec,
+  NodeRowDto,
+  OpsProgressEvent,
+  PageResult,
+  ScanErrorEvent,
+  ScanProgressEvent,
+  ScanSummaryDto,
+  SearchPreset,
+  SizeMode,
+  SortColumn,
+  SortDir,
+  TreemapRectDto,
+} from "../types/api";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function isElevated(): Promise<boolean> {
+  return invoke<boolean>("is_elevated");
+}
+
+export function relaunchAsAdmin(): Promise<void> {
+  return invoke<void>("relaunch_as_admin");
+}
+
+export function pickFolder(): Promise<string | null> {
+  return invoke<string | null>("pick_folder");
+}
+
+export function getDrives(): Promise<DriveInfo[]> {
+  return invoke<DriveInfo[]>("get_drives");
+}
+
+export function startScan(
+  targets: string[],
+  preferMft = true,
+  excludeRules: string[] = [],
+): Promise<string> {
+  return invoke<string>("start_scan", { targets, preferMft, excludeRules });
+}
+
+export function cancelScan(scanId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_scan", { scanId });
+}
+
+export function rescanBranch(
+  scanId: string,
+  nodeId: number,
+): Promise<ScanSummaryDto> {
+  return invoke<ScanSummaryDto>("rescan_branch", { scanId, nodeId });
+}
+
+export function closeScan(scanId: string): Promise<boolean> {
+  return invoke<boolean>("close_scan", { scanId });
+}
+
+export function setTreeFilter(
+  scanId: string,
+  filterSpec: FilterSpec,
+): Promise<ScanSummaryDto> {
+  return invoke<ScanSummaryDto>("set_tree_filter", { scanId, filterSpec });
+}
+
+export function clearTreeFilter(scanId: string): Promise<ScanSummaryDto> {
+  return invoke<ScanSummaryDto>("clear_tree_filter", { scanId });
+}
+
+export function getTreeChildren(params: {
+  scanId: string;
+  parentId: number;
+  sortBy?: SortColumn;
+  sortDir?: SortDir;
+  sizeMode?: SizeMode;
+  offset?: number;
+  limit?: number;
+}): Promise<PageResult<NodeRowDto>> {
+  return invoke<PageResult<NodeRowDto>>("get_tree_children", params);
+}
+
+export function getFileView(params: {
+  scanId: string;
+  scopeNodeId: number;
+  query?: string | null;
+  sortBy?: SortColumn;
+  sortDir?: SortDir;
+  sizeMode?: SizeMode;
+  offset?: number;
+  limit?: number;
+}): Promise<PageResult<NodeRowDto>> {
+  return invoke<PageResult<NodeRowDto>>("get_file_view", params);
+}
+
+export function getExtensionsSummary(params: {
+  scanId: string;
+  scopeNodeId: number;
+  sizeMode?: SizeMode;
+}): Promise<ExtensionBucketDto[]> {
+  return invoke<ExtensionBucketDto[]>("get_extensions_summary", params);
+}
+
+export function getAgeDistribution(params: {
+  scanId: string;
+  scopeNodeId: number;
+  dateField?: DateField;
+  sizeMode?: SizeMode;
+}): Promise<AgeBucketDto[]> {
+  return invoke<AgeBucketDto[]>("get_age_distribution", params);
+}
+
+export function computeCharts(params: {
+  scanId: string;
+  scopeNodeId: number;
+  sizeMode?: SizeMode;
+  topN?: number;
+}): Promise<ChartSliceDto[]> {
+  return invoke<ChartSliceDto[]>("compute_charts", params);
+}
+
+export function computeTreemap(params: {
+  scanId: string;
+  scopeNodeId: number;
+  width: number;
+  height: number;
+  sizeMode?: SizeMode;
+  maxRects?: number;
+}): Promise<TreemapRectDto[]> {
+  return invoke<TreemapRectDto[]>("compute_treemap", params);
+}
+
+export function searchNodes(params: {
+  scanId: string;
+  scopeNodeId: number;
+  preset?: SearchPreset;
+  searchSpec?: FilterSpec;
+  sortBy?: SortColumn;
+  sortDir?: SortDir;
+  sizeMode?: SizeMode;
+  offset?: number;
+  limit?: number;
+}): Promise<PageResult<NodeRowDto>> {
+  return invoke<PageResult<NodeRowDto>>("search_nodes", params);
+}
+
+export function getDevSweeperItems(params: {
+  scanId: string;
+  scopeNodeId: number;
+  staleDays?: number;
+  includeGlobalCaches?: boolean;
+}): Promise<DevArtifactDto[]> {
+  return invoke<DevArtifactDto[]>("get_dev_sweeper_items", params);
+}
+
+export function deleteNodes(params: {
+  scanId: string;
+  nodeIds: number[];
+  extraPaths?: string[];
+  mode: DeleteMode;
+}): Promise<DeleteNodesResult> {
+  return invoke<DeleteNodesResult>("delete_nodes", params);
+}
+
+export function openExplorer(path: string): Promise<void> {
+  return invoke<void>("open_explorer", { path });
+}
+
+export function openTerminal(path: string): Promise<void> {
+  return invoke<void>("open_terminal", { path });
+}
+
+export function showProperties(path: string): Promise<void> {
+  return invoke<void>("show_properties", { path });
+}
+
+export function onScanProgress(
+  handler: (event: ScanProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ScanProgressEvent>("scan:progress", (e) => handler(e.payload));
+}
+
+export function onScanComplete(
+  handler: (summary: ScanSummaryDto) => void,
+): Promise<UnlistenFn> {
+  return listen<ScanSummaryDto>("scan:complete", (e) => handler(e.payload));
+}
+
+export function onScanError(
+  handler: (event: ScanErrorEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ScanErrorEvent>("scan:error", (e) => handler(e.payload));
+}
+
+export function onOpsProgress(
+  handler: (event: OpsProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<OpsProgressEvent>("ops:progress", (e) => handler(e.payload));
+}

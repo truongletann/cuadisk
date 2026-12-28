@@ -480,8 +480,11 @@ name = "cuadisk"
 version = "0.1.0"
 dependencies = [
  "cuadisk-core",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "windows",
 ]
 
 [[package]]

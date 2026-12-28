@@ -1,11 +1,32 @@
-#[tauri::command]
-fn app_name() -> &'static str {
-    cuadisk_core::APP_NAME
-}
+mod commands;
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_name])
+        .manage(commands::AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::is_elevated,
+            commands::relaunch_as_admin,
+            commands::pick_folder,
+            commands::get_drives,
+            commands::start_scan,
+            commands::cancel_scan,
+            commands::rescan_branch,
+            commands::close_scan,
+            commands::set_tree_filter,
+            commands::clear_tree_filter,
+            commands::get_tree_children,
+            commands::get_file_view,
+            commands::get_extensions_summary,
+            commands::get_age_distribution,
+            commands::compute_charts,
+            commands::compute_treemap,
+            commands::search_nodes,
+            commands::get_dev_sweeper_items,
+            commands::delete_nodes,
+            commands::open_explorer,
+            commands::open_terminal,
+            commands::show_properties,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running cuadisk");
 }

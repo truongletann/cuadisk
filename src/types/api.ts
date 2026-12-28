@@ -1,0 +1,216 @@
+export type ScanMode = "ntfsMft" | "win32" | "combined" | "importedCsv";
+export type SizeMode = "logical" | "allocated";
+export type UnitMode = "auto" | "gb" | "mb" | "kb";
+export type ThemeMode = "dark" | "light";
+export type Locale = "vi" | "en";
+
+export type ViewTab =
+  | "details"
+  | "fileView"
+  | "charts"
+  | "extensions"
+  | "age"
+  | "search"
+  | "devSweeper";
+
+export type SortColumn =
+  | "name"
+  | "path"
+  | "extension"
+  | "size"
+  | "allocated"
+  | "percent"
+  | "files"
+  | "folders"
+  | "modified"
+  | "created"
+  | "accessed"
+  | "attributes"
+  | "compression";
+
+export type SortDir = "asc" | "desc";
+export type SearchPreset = "largest" | "oldest" | "temp" | "custom";
+export type DateField = "modified" | "created" | "accessed";
+export type DeleteMode = "recycleBin" | "permanent";
+
+export const NODE_FLAGS = {
+  DIR: 1 << 0,
+  REPARSE: 1 << 1,
+  SYMLINK: 1 << 2,
+  HIDDEN: 1 << 3,
+  SYSTEM: 1 << 4,
+  READONLY: 1 << 5,
+  ARCHIVE: 1 << 6,
+  COMPRESSED: 1 << 7,
+  SPARSE: 1 << 8,
+  CLOUD_OFFLINE: 1 << 9,
+  HARDLINK_DEDUPED: 1 << 10,
+  TOMBSTONED: 1 << 11,
+} as const;
+
+export interface DriveInfo {
+  root: string;
+  label: string;
+  fsType: string;
+  totalBytes: number;
+  freeBytes: number;
+  clusterSize: number;
+  mftEligible: boolean;
+}
+
+export interface TopChildPreview {
+  name: string;
+  bytes: number;
+  isDir: boolean;
+}
+
+export interface ScanProgressEvent {
+  scanId: string;
+  mode: ScanMode;
+  filesScanned: number;
+  foldersScanned: number;
+  bytesScanned: number;
+  elapsedMs: number;
+  topChildren: TopChildPreview[];
+}
+
+export interface ScanErrorEvent {
+  scanId: string;
+  cancelled: boolean;
+  message: string;
+}
+
+export interface ScanSummaryDto {
+  scanId: string;
+  rootPath: string;
+  targets: string[];
+  mode: ScanMode;
+  rootId: number;
+  totalFiles: number;
+  totalFolders: number;
+  totalLogicalBytes: number;
+  totalAllocatedBytes: number;
+  elapsedMs: number;
+  hasFilter: boolean;
+}
+
+export interface FilterSpec {
+  includeGlobs?: string[];
+  excludeGlobs?: string[];
+  regex?: string | null;
+  minSize?: number | null;
+  maxSize?: number | null;
+  dateField?: DateField;
+  minDateSecs?: number | null;
+  maxDateSecs?: number | null;
+  requiredFlags?: number;
+  excludedFlags?: number;
+  filesOnly?: boolean;
+  foldersOnly?: boolean;
+}
+
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface NodeRowDto {
+  nodeId: number;
+  parentId: number;
+  name: string;
+  path: string;
+  extension: string;
+  isDir: boolean;
+  hasChildren: boolean;
+  logicalSize: number;
+  allocatedSize: number;
+  percentOfParent: number;
+  fileCount: number;
+  folderCount: number;
+  mtimeSecs: number;
+  ctimeSecs: number;
+  atimeSecs: number;
+  attributes: string;
+  flags: number;
+  compressionPercent: number;
+}
+
+export interface ExtensionBucketDto {
+  extension: string;
+  extensionGroup: string;
+  logicalSize: number;
+  allocatedSize: number;
+  bytes: number;
+  fileCount: number;
+  percent: number;
+}
+
+export interface AgeBucketDto {
+  label: string;
+  minDays: number;
+  maxDays: number | null;
+  bytes: number;
+  fileCount: number;
+  percent: number;
+}
+
+export interface ChartSliceDto {
+  nodeId: number | null;
+  label: string;
+  bytes: number;
+  fileCount: number;
+  isDir: boolean;
+  percent: number;
+}
+
+export interface TreemapRectDto {
+  nodeId: number;
+  name: string;
+  path: string;
+  isDir: boolean;
+  extensionGroup: string;
+  bytes: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  depth: number;
+}
+
+export interface DevArtifactDto {
+  nodeId: number | null;
+  projectName: string;
+  projectPath: string;
+  artifactPath: string;
+  kind: string;
+  logicalSize: number;
+  allocatedSize: number;
+  lastSourceActivitySecs: number;
+  staleDays: number;
+  isGlobalCache: boolean;
+}
+
+export interface BatchOpReport {
+  succeeded: number;
+  freedBytes: number;
+  bytesProcessed: number;
+  errors: Array<[string, string]>;
+}
+
+export interface OpsProgressEvent {
+  opId: string;
+  operation: string;
+  scanId: string;
+  processed: number;
+  total: number;
+  freedBytes: number;
+  currentPath: string;
+}
+
+export interface DeleteNodesResult {
+  report: BatchOpReport;
+  tombstonedNodeIds: number[];
+  summary: ScanSummaryDto;
+}

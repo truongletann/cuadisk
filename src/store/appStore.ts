@@ -1,0 +1,342 @@
+import { useSyncExternalStore } from "react";
+import { buildTabLabel } from "../lib/format";
+import type {
+  DriveInfo,
+  FilterSpec,
+  Locale,
+  OpsProgressEvent,
+  ScanErrorEvent,
+  ScanMode,
+  ScanProgressEvent,
+  ScanSummaryDto,
+  SizeMode,
+  ThemeMode,
+  UnitMode,
+  ViewTab,
+} from "../types/api";
+
+export type ScanTabStatus = "scanning" | "ready" | "error" | "cancelled";
+
+export interface ScanTabState {
+  id: string;
+  scanId: string;
+  label: string;
+  targets: string[];
+  rootPath: string;
+  mode: ScanMode | null;
+  status: ScanTabStatus;
+  errorMessage: string | null;
+  progress: ScanProgressEvent | null;
+  summary: ScanSummaryDto | null;
+  activeScopeId: number;
+  activeFilter: FilterSpec | null;
+  selectedNodeIds: number[];
+  selectedBytes: number;
+  elapsedMs: number;
+}
+
+export interface AppStoreState {
+  tabs: ScanTabState[];
+  activeTabId: string | null;
+  activeView: ViewTab;
+  drives: DriveInfo[];
+  selectedTargets: string[];
+  sizeMode: SizeMode;
+  unit: UnitMode;
+  theme: ThemeMode;
+  locale: Locale;
+  isElevated: boolean;
+  filterBarText: string;
+  activeOp: OpsProgressEvent | null;
+  toastError: string | null;
+
+  setDrives: (drives: DriveInfo[]) => void;
+  setIsElevated: (elevated: boolean) => void;
+  setSelectedTargets: (targets: string[]) => void;
+  toggleTarget: (target: string) => void;
+  setSizeMode: (mode: SizeMode) => void;
+  setUnit: (unit: UnitMode) => void;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  setLocale: (locale: Locale) => void;
+  toggleLocale: () => void;
+  setActiveView: (view: ViewTab) => void;
+  setFilterBarText: (text: string) => void;
+  setToastError: (message: string | null) => void;
+
+  openScanTab: (payload: { scanId: string; targets: string[] }) => string;
+  markTabScanning: (scanId: string) => void;
+  updateScanProgress: (event: ScanProgressEvent) => void;
+  completeScan: (summary: ScanSummaryDto) => void;
+  failScan: (event: ScanErrorEvent) => void;
+  setActiveTab: (tabId: string) => void;
+  closeTab: (tabId: string) => string | null;
+  setScope: (tabId: string, nodeId: number) => void;
+  setSelection: (tabId: string, nodeIds: number[], totalBytes: number) => void;
+  setTabSummary: (tabId: string, summary: ScanSummaryDto) => void;
+  setTabFilter: (tabId: string, filter: FilterSpec | null) => void;
+  setActiveOp: (op: OpsProgressEvent | null) => void;
+}
+
+type Listener = () => void;
+
+const listeners = new Set<Listener>();
+
+function emit(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function updateState(updater: (prev: AppStoreState) => Partial<AppStoreState>): void {
+  const patch = updater(state);
+  state = { ...state, ...patch };
+  emit();
+}
+
+function createInitialData() {
+  return {
+    tabs: [] as ScanTabState[],
+    activeTabId: null as string | null,
+    activeView: "details" as ViewTab,
+    drives: [] as DriveInfo[],
+    selectedTargets: [] as string[],
+    sizeMode: "logical" as SizeMode,
+    unit: "auto" as UnitMode,
+    theme: "dark" as ThemeMode,
+    locale: "vi" as Locale,
+    isElevated: false,
+    filterBarText: "",
+    activeOp: null as OpsProgressEvent | null,
+    toastError: null as string | null,
+  };
+}
+
+function createActions(): Omit<
+  AppStoreState,
+  keyof ReturnType<typeof createInitialData>
+> {
+  return {
+    setDrives: (drives) =>
+      updateState((prev) => ({
+        drives,
+        selectedTargets:
+          prev.selectedTargets.length === 0 && drives.length > 0
+            ? [drives[0].root]
+            : prev.selectedTargets,
+      })),
+
+    setIsElevated: (isElevated) => updateState(() => ({ isElevated })),
+
+    setSelectedTargets: (targets) =>
+      updateState(() => ({
+        selectedTargets: Array.from(new Set(targets.filter((t) => t.trim().length > 0))),
+      })),
+
+    toggleTarget: (target) =>
+      updateState((prev) => {
+        const exists = prev.selectedTargets.some(
+          (item) => item.toLowerCase() === target.toLowerCase(),
+        );
+        return {
+          selectedTargets: exists
+            ? prev.selectedTargets.filter(
+                (item) => item.toLowerCase() !== target.toLowerCase(),
+              )
+            : [...prev.selectedTargets, target],
+        };
+      }),
+
+    setSizeMode: (sizeMode) => updateState(() => ({ sizeMode })),
+    setUnit: (unit) => updateState(() => ({ unit })),
+    setTheme: (theme) => updateState(() => ({ theme })),
+    toggleTheme: () =>
+      updateState((prev) => ({ theme: prev.theme === "dark" ? "light" : "dark" })),
+    setLocale: (locale) => updateState(() => ({ locale })),
+    toggleLocale: () =>
+      updateState((prev) => ({ locale: prev.locale === "vi" ? "en" : "vi" })),
+    setActiveView: (activeView) => updateState(() => ({ activeView })),
+    setFilterBarText: (filterBarText) => updateState(() => ({ filterBarText })),
+    setToastError: (toastError) => updateState(() => ({ toastError })),
+
+    openScanTab: ({ scanId, targets }) => {
+      const cleaned = targets.map((t) => t.trim()).filter(Boolean);
+      const tab: ScanTabState = {
+        id: scanId,
+        scanId,
+        label: buildTabLabel(cleaned),
+        targets: cleaned,
+        rootPath: cleaned.length > 1 ? "[Combined]" : (cleaned[0] ?? ""),
+        mode: cleaned.length > 1 ? "combined" : null,
+        status: "scanning",
+        errorMessage: null,
+        progress: null,
+        summary: null,
+        activeScopeId: 0,
+        activeFilter: null,
+        selectedNodeIds: [],
+        selectedBytes: 0,
+        elapsedMs: 0,
+      };
+      updateState((prev) => ({
+        tabs: [...prev.tabs, tab],
+        activeTabId: scanId,
+        toastError: null,
+      }));
+      return scanId;
+    },
+
+    markTabScanning: (scanId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.scanId === scanId
+            ? { ...tab, status: "scanning", errorMessage: null }
+            : tab,
+        ),
+      })),
+
+    updateScanProgress: (event) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.scanId === event.scanId
+            ? {
+                ...tab,
+                status: "scanning",
+                mode: event.mode,
+                elapsedMs: event.elapsedMs,
+                progress: event,
+              }
+            : tab,
+        ),
+      })),
+
+    completeScan: (summary) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.scanId === summary.scanId
+            ? {
+                ...tab,
+                label: buildTabLabel(summary.targets, summary.rootPath),
+                targets: summary.targets,
+                rootPath: summary.rootPath,
+                mode: summary.mode,
+                status: "ready",
+                errorMessage: null,
+                summary,
+                elapsedMs: summary.elapsedMs,
+              }
+            : tab,
+        ),
+      })),
+
+    failScan: (event) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.scanId === event.scanId
+            ? {
+                ...tab,
+                status: event.cancelled ? "cancelled" : "error",
+                errorMessage: event.message,
+              }
+            : tab,
+        ),
+      })),
+
+    setActiveTab: (activeTabId) => updateState(() => ({ activeTabId })),
+
+    closeTab: (tabId) => {
+      let closedScanId: string | null = null;
+      updateState((prev) => {
+        const idx = prev.tabs.findIndex((tab) => tab.id === tabId);
+        if (idx < 0) {
+          return {};
+        }
+        closedScanId = prev.tabs[idx].scanId;
+        const nextTabs = prev.tabs.filter((tab) => tab.id !== tabId);
+        let nextActive = prev.activeTabId;
+        if (prev.activeTabId === tabId) {
+          nextActive = nextTabs[Math.min(idx, nextTabs.length - 1)]?.id ?? null;
+        }
+        return { tabs: nextTabs, activeTabId: nextActive };
+      });
+      return closedScanId;
+    },
+
+    setScope: (tabId, nodeId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, activeScopeId: nodeId, selectedNodeIds: [], selectedBytes: 0 }
+            : tab,
+        ),
+      })),
+
+    setSelection: (tabId, nodeIds, totalBytes) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, selectedNodeIds: nodeIds, selectedBytes: totalBytes }
+            : tab,
+        ),
+      })),
+
+    setTabSummary: (tabId, summary) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId
+            ? {
+                ...tab,
+                mode: summary.mode,
+                summary,
+                elapsedMs: summary.elapsedMs,
+              }
+            : tab,
+        ),
+      })),
+
+    setTabFilter: (tabId, activeFilter) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, activeFilter } : tab,
+        ),
+      })),
+
+    setActiveOp: (activeOp) => updateState(() => ({ activeOp })),
+  };
+}
+
+let state: AppStoreState = {
+  ...createInitialData(),
+  ...createActions(),
+};
+
+function subscribe(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function getState(): AppStoreState {
+  return state;
+}
+
+export function resetAppStore(): void {
+  state = {
+    ...createInitialData(),
+    ...createActions(),
+  };
+  emit();
+}
+
+export function getActiveTab(s: AppStoreState): ScanTabState | null {
+  if (!s.activeTabId) {
+    return null;
+  }
+  return s.tabs.find((tab) => tab.id === s.activeTabId) ?? null;
+}
+
+export function useAppStore<T>(selector: (s: AppStoreState) => T): T {
+  return useSyncExternalStore(subscribe, () => selector(state), () => selector(state));
+}
+
+useAppStore.getState = getState;
+useAppStore.subscribe = subscribe;
