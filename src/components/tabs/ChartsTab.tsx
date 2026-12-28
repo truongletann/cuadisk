@@ -1,12 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { ArrowUp, BarChart2, Disc, Folder, File, Layers, LayoutGrid, Loader2, PieChart } from "lucide-react";
+import {
+  ArrowUp,
+  BarChart2,
+  Disc,
+  File,
+  Folder,
+  Layers,
+  LayoutGrid,
+  Loader2,
+  PieChart,
+  ShieldAlert,
+} from "lucide-react";
 import { formatBytes, formatCount, formatPercent } from "../../lib/format";
 import { t } from "../../lib/i18n";
-import { computeCharts, computeTreemap, getTreeChildren } from "../../lib/ipc";
+import {
+  computeCharts,
+  computeTreemap,
+  getExtensionsSummary,
+  getTreeChildren,
+} from "../../lib/ipc";
 import { assessPathSafety } from "../../lib/safety";
 import { useAppStore } from "../../store/appStore";
-import type { ChartSliceDto, NodeRowDto, TreemapRectDto } from "../../types/api";
+import type {
+  ChartSliceDto,
+  ExtensionBucketDto,
+  NodeRowDto,
+  TreemapRectDto,
+} from "../../types/api";
+import { paintBeveledTreemap } from "../BottomTreemapDock";
 import { COLLECTOR_DRAG_MIME } from "../StagingCollector";
 
 export interface ChartsTabProps {
@@ -134,6 +156,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const [hoveredRect, setHoveredRect] = useState<TreemapRectDto | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null);
+  const [extBuckets, setExtBuckets] = useState<ExtensionBucketDto[]>([]);
 
   const [slices, setSlices] = useState<ChartSliceDto[]>([]);
   const [chartsLoading, setChartsLoading] = useState(false);
@@ -317,74 +340,54 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     [rects],
   );
 
-  // Paint DPI-scaled treemap canvas at 60fps via rAF
+  // Fetch By Extension summary for the modern 3-pane right sidebar in Treemap mode
+  useEffect(() => {
+    if (subMode !== "treemap" || typeof getExtensionsSummary !== "function") return;
+    let cancelled = false;
+    getExtensionsSummary({ scanId, scopeNodeId, sizeMode })
+      .then((res) => {
+        if (!cancelled) setExtBuckets(res.slice(0, 10));
+      })
+      .catch(() => {
+        if (!cancelled) setExtBuckets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subMode, scanId, scopeNodeId, sizeMode, dataVersion]);
+
+  const extDonutArcs = useMemo(() => {
+    const total = extBuckets.reduce((sum, b) => sum + b.bytes, 0);
+    if (total <= 0) return [];
+    let angle = -Math.PI / 2;
+    return extBuckets.slice(0, 8).map((b, i) => {
+      const sweep = (b.bytes / total) * Math.PI * 2;
+      const start = angle;
+      const end = angle + sweep;
+      angle = end;
+      return {
+        key: `${b.extension}-${i}`,
+        color: getExtensionGroupColor(b.extensionGroup),
+        start,
+        end,
+        isFull: sweep >= Math.PI * 1.999,
+      };
+    });
+  }, [extBuckets]);
+
+  // Paint DPI-scaled cushion-bevel treemap canvas at 60fps via rAF
   useEffect(() => {
     if (subMode !== "treemap") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const draw = () => {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      const dpr = typeof window !== "undefined" && window.devicePixelRatio ? window.devicePixelRatio : 1;
-      const w = canvasSize.width;
-      const h = canvasSize.height;
-      const targetW = Math.max(1, Math.floor(w * dpr));
-      const targetH = Math.max(1, Math.floor(h * dpr));
-
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const borderColor = theme === "dark" ? "rgba(15, 17, 21, 0.72)" : "rgba(255, 255, 255, 0.8)";
-
-      for (let i = 0; i < rects.length; i += 1) {
-        const r = rects[i];
-        if (r.w <= 0.5 || r.h <= 0.5) continue;
-
-        const isHovered = hoveredRect?.nodeId === r.nodeId;
-        const isSelected = selectedNodeId === r.nodeId;
-        const baseColor = getExtensionGroupColor(r.extensionGroup);
-
-        ctx.fillStyle = baseColor;
-        ctx.globalAlpha = isHovered ? 1 : 0.88;
-        ctx.fillRect(r.x, r.y, r.w, r.h);
-
-        if (isHovered || isSelected) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
-          ctx.fillRect(r.x, r.y, r.w, r.h);
-        }
-
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = isSelected || isHovered ? 1.5 : 1;
-        ctx.strokeStyle = isSelected || isHovered ? "#ffffff" : borderColor;
-        ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
-
-        if (r.w >= 46 && r.h >= 18) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(r.x + 3, r.y + 2, r.w - 6, r.h - 4);
-          ctx.clip();
-
-          ctx.font = '600 11px "Segoe UI Variable Text", "Segoe UI", sans-serif';
-          ctx.fillStyle = "#ffffff";
-          ctx.textBaseline = "top";
-          ctx.fillText(r.name, r.x + 5, r.y + 4);
-
-          if (r.w >= 72 && r.h >= 34) {
-            ctx.font = '400 10px "Segoe UI Variable Text", "Segoe UI", sans-serif';
-            ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
-            ctx.fillText(formatBytes(r.bytes, unit), r.x + 5, r.y + 18);
-          }
-
-          ctx.restore();
-        }
-      }
+      paintBeveledTreemap(canvas, rects, canvasSize.width, canvasSize.height, {
+        theme,
+        unit,
+        hoveredNodeId: hoveredRect?.nodeId ?? globalHoveredNodeId,
+        selectedNodeId,
+      });
     };
 
     if (typeof requestAnimationFrame === "function") {
@@ -397,7 +400,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       };
     }
     draw();
-  }, [subMode, rects, canvasSize, hoveredRect, selectedNodeId, theme, unit]);
+  }, [subMode, rects, canvasSize, hoveredRect, globalHoveredNodeId, selectedNodeId, theme, unit]);
 
   const toCanvasCoords = useCallback(
     (event: ReactMouseEvent<HTMLCanvasElement>) => {
@@ -655,93 +658,209 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       </div>
 
       {subMode === "treemap" ? (
-        <div className="flex flex-1 flex-col min-h-0 min-w-0">
-          <div
-            ref={containerRef}
-            className="relative flex-1 min-h-0 min-w-0 overflow-hidden"
-            style={{ background: "var(--bg-input)" }}
-          >
-            <canvas
-              ref={canvasRef}
-              data-testid="treemap-canvas"
-              style={{
-                display: "block",
-                width: `${canvasSize.width}px`,
-                height: `${canvasSize.height}px`,
-                cursor: hoveredRect ? (hoveredRect.isDir ? "pointer" : "default") : "default",
-              }}
-              onMouseMove={handleCanvasMouseMove}
-              onMouseLeave={() => setHoveredRect(null)}
-              onClick={handleCanvasClick}
-              onDoubleClick={handleCanvasDoubleClick}
-            />
-
-            {rects.length === 0 && !treemapLoading && (
-              <div
-                className="absolute inset-0 flex items-center justify-center text-xs"
-                style={{ color: "var(--text-muted)", pointerEvents: "none" }}
-              >
-                {t(locale, "charts.empty")}
-              </div>
-            )}
-
-            {hoveredRect && (
-              <div
-                className="fluent-treemap-tooltip"
+        <div className="flex flex-1 min-h-0 min-w-0 overflow-hidden">
+          <div className="flex flex-1 flex-col min-h-0 min-w-0">
+            <div
+              ref={containerRef}
+              className="relative flex-1 min-h-0 min-w-0 overflow-hidden"
+              style={{ background: "var(--bg-input)" }}
+            >
+              <canvas
+                ref={canvasRef}
+                data-testid="treemap-canvas"
                 style={{
-                  left: Math.min(hoverPos.x + 14, Math.max(8, canvasSize.width - 230)),
-                  top: Math.min(hoverPos.y + 14, Math.max(8, canvasSize.height - 92)),
+                  display: "block",
+                  width: `${canvasSize.width}px`,
+                  height: `${canvasSize.height}px`,
+                  cursor: hoveredRect ? (hoveredRect.isDir ? "pointer" : "default") : "default",
                 }}
-              >
-                <div className="font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                  {hoveredRect.name}
-                </div>
-                <div className="flex items-center gap-2 text-[11px] mt-0.5">
-                  <span className="num font-semibold" style={{ color: "var(--accent-text)" }}>
-                    {formatBytes(hoveredRect.bytes, unit)}
-                  </span>
-                  <span className="num" style={{ color: "var(--text-secondary)" }}>
-                    {treemapTotalBytes > 0
-                      ? formatPercent((hoveredRect.bytes / treemapTotalBytes) * 100)
-                      : "0.0%"}
-                  </span>
-                  <span style={{ color: "var(--text-muted)" }}>
-                    {t(locale, `ext.group.${hoveredRect.extensionGroup}`)}
-                  </span>
-                </div>
+                onMouseMove={(e) => {
+                  handleCanvasMouseMove(e);
+                  const { x, y } = toCanvasCoords(e);
+                  const hit = hitTestTreemap(rects, x, y);
+                  setGlobalHoveredNodeId(hit?.nodeId ?? null);
+                }}
+                onMouseLeave={() => {
+                  setHoveredRect(null);
+                  setGlobalHoveredNodeId(null);
+                }}
+                onClick={handleCanvasClick}
+                onDoubleClick={handleCanvasDoubleClick}
+              />
+
+              {rects.length === 0 && !treemapLoading && (
                 <div
-                  className="truncate text-[10px] mt-0.5"
-                  style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}
+                  className="absolute inset-0 flex items-center justify-center text-xs"
+                  style={{ color: "var(--text-muted)", pointerEvents: "none" }}
                 >
-                  {hoveredRect.path}
+                  {t(locale, "charts.empty")}
                 </div>
-              </div>
-            )}
+              )}
+
+              {hoveredRect && (
+                <div
+                  className="fluent-treemap-tooltip"
+                  style={{
+                    left: Math.min(hoverPos.x + 14, Math.max(8, canvasSize.width - 230)),
+                    top: Math.min(hoverPos.y + 14, Math.max(8, canvasSize.height - 92)),
+                  }}
+                >
+                  <div className="font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                    {hoveredRect.name}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] mt-0.5">
+                    <span className="num font-semibold" style={{ color: "var(--accent-text)" }}>
+                      {formatBytes(hoveredRect.bytes, unit)}
+                    </span>
+                    <span className="num" style={{ color: "var(--text-secondary)" }}>
+                      {treemapTotalBytes > 0
+                        ? formatPercent((hoveredRect.bytes / treemapTotalBytes) * 100)
+                        : "0.0%"}
+                    </span>
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {t(locale, `ext.group.${hoveredRect.extensionGroup}`)}
+                    </span>
+                  </div>
+                  <div
+                    className="truncate text-[10px] mt-0.5"
+                    style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}
+                  >
+                    {hoveredRect.path}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              className="flex items-center gap-3 px-3 py-1.5 flex-wrap text-[10.5px]"
+              style={{
+                background: "var(--bg-surface-alt)",
+                borderTop: "1px solid var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {EXTENSION_GROUP_ORDER.map((group) => (
+                <span key={group} className="inline-flex items-center gap-1.5">
+                  <span
+                    style={{
+                      width: 9,
+                      height: 9,
+                      borderRadius: 2,
+                      background: getExtensionGroupColor(group),
+                      display: "inline-block",
+                    }}
+                  />
+                  {t(locale, `ext.group.${group}`)}
+                </span>
+              ))}
+            </div>
           </div>
 
-          <div
-            className="flex items-center gap-3 px-3 py-1.5 flex-wrap text-[10.5px]"
-            style={{
-              background: "var(--bg-surface-alt)",
-              borderTop: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {EXTENSION_GROUP_ORDER.map((group) => (
-              <span key={group} className="inline-flex items-center gap-1.5">
-                <span
-                  style={{
-                    width: 9,
-                    height: 9,
-                    borderRadius: 2,
-                    background: getExtensionGroupColor(group),
-                    display: "inline-block",
-                  }}
-                />
-                {t(locale, `ext.group.${group}`)}
-              </span>
-            ))}
-          </div>
+          {extBuckets.length > 0 && (
+            <aside className="charts-side-panel" aria-label={t(locale, "charts.byExtension")}>
+              <div className="charts-side-section">
+                <div className="charts-side-heading">{t(locale, "charts.byExtension")}</div>
+                <div className="flex flex-col gap-1">
+                  {extBuckets.map((b, idx) => (
+                    <div key={`${b.extension}-${idx}`} className="charts-ext-row">
+                      <span
+                        className="charts-ext-swatch"
+                        style={{ background: getExtensionGroupColor(b.extensionGroup) }}
+                      />
+                      <span
+                        className="truncate flex-1"
+                        style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                      >
+                        {b.extension ? `.${b.extension}` : "(none)"}
+                      </span>
+                      <span className="num text-[11px]" style={{ color: "var(--text-primary)" }}>
+                        {formatBytes(b.bytes, unit)}
+                      </span>
+                      <span
+                        className="num text-[10.5px]"
+                        style={{ width: 40, color: "var(--text-muted)" }}
+                      >
+                        {formatPercent(b.percent)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="charts-side-section">
+                <div className="charts-side-heading">{t(locale, "charts.fileTypes")}</div>
+                <div className="flex items-center gap-3">
+                  <svg viewBox="0 0 84 84" width={76} height={76} className="shrink-0" aria-hidden="true">
+                    {extDonutArcs.map((arc) =>
+                      arc.isFull ? (
+                        <circle
+                          key={arc.key}
+                          cx={42}
+                          cy={42}
+                          r={31}
+                          fill="none"
+                          stroke={arc.color}
+                          strokeWidth={13}
+                        />
+                      ) : (
+                        <path
+                          key={arc.key}
+                          d={describeArcSlice(42, 42, 38, 24, arc.start, arc.end)}
+                          fill={arc.color}
+                        />
+                      ),
+                    )}
+                  </svg>
+                  <div className="flex flex-col gap-1 text-[11px] min-w-0">
+                    <div>
+                      <div style={{ color: "var(--text-muted)", fontSize: 10 }}>
+                        {t(locale, "col.files")}
+                      </div>
+                      <div className="num font-semibold" style={{ textAlign: "left" }}>
+                        {formatCount(tab?.summary?.totalFiles ?? 0)}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: "var(--text-muted)", fontSize: 10 }}>
+                        {t(locale, "col.size")}
+                      </div>
+                      <div className="num font-semibold" style={{ textAlign: "left" }}>
+                        {formatBytes(treemapTotalBytes || (tab?.summary?.totalLogicalBytes ?? 0), unit)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="charts-side-section">
+                <div className="charts-side-heading">{t(locale, "charts.hintsTitle")}</div>
+                <div className="charts-hint-box">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert
+                      size={14}
+                      style={{ color: "var(--status-warn-text)", flexShrink: 0, marginTop: 2 }}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[11.5px]">
+                        {t(locale, "charts.largeFilesDetected")}
+                      </div>
+                      <p className="m-0 mt-0.5 text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
+                        {t(locale, "charts.largeFilesHint")}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="fluent-btn w-full mt-2"
+                    style={{ height: 24, fontSize: 11 }}
+                    onClick={() => useAppStore.getState().setActiveView("fileView")}
+                  >
+                    {t(locale, "charts.showLargeFiles")}
+                  </button>
+                </div>
+              </div>
+            </aside>
+          )}
         </div>
       ) : slices.length === 0 && !chartsLoading ? (
         <div

@@ -26,7 +26,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: "vi".to_owned(),
+            language: "en".to_owned(),
             theme: "dark".to_owned(),
             always_elevate: false,
             exclude_patterns: Vec::new(),
@@ -109,7 +109,7 @@ mod tests {
         let path = tmp.path().join("nested").join("settings.json");
 
         let defaults = load_settings(&path).unwrap();
-        assert_eq!(defaults.language, "vi");
+        assert_eq!(defaults.language, "en");
         assert_eq!(defaults.theme, "dark");
         assert!(!defaults.always_elevate);
         assert!(defaults.exclude_patterns.is_empty());

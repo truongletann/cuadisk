@@ -1315,6 +1315,289 @@ body,
   background: var(--tree-bar-bg-selected);
 }
 
+.fluent-btn-accent-soft {
+  background: var(--accent-subtle);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: var(--accent-text);
+}
+
+.fluent-btn-accent-soft:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+}
+
+/* ==========================================================================
+   Inline % Column Bar (Windows 11 / WizTree / TreeSize style)
+   ========================================================================== */
+
+.pct-cell-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+
+.pct-cell-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.34);
+  transition: width 160ms var(--ease-fluent);
+}
+
+.pct-cell-bar[data-level="ok"] {
+  background: rgba(16, 185, 129, 0.38);
+}
+
+.pct-cell-bar[data-level="warn"] {
+  background: rgba(245, 158, 11, 0.42);
+}
+
+.pct-cell-bar[data-level="danger"] {
+  background: rgba(244, 63, 94, 0.44);
+}
+
+.pct-cell-label {
+  position: relative;
+  z-index: 1;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
+   Scope Summary & Breadcrumb Navigation Strip
+   ========================================================================== */
+
+.fluent-scopebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.fluent-scope-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 120px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.fluent-scope-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+@media (max-width: 1120px) {
+  .fluent-scope-stats {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   TreeSize-style Pinned Drives Mini-Dock (Bottom-Left)
+   ========================================================================== */
+
+.drives-mini-dock {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-surface-alt);
+  display: flex;
+  flex-direction: column;
+}
+
+.drives-mini-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.drives-mini-header:hover {
+  background: var(--bg-row-hover);
+}
+
+.drives-mini-table {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.drives-mini-thead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 21px;
+  padding: 0 10px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.drives-mini-tbody {
+  display: flex;
+  flex-direction: column;
+}
+
+.drives-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 25px;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.05);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.drives-mini-row:hover {
+  background: var(--bg-row-hover);
+}
+
+.drives-mini-row[data-active="true"] {
+  background: var(--bg-row-selected);
+}
+
+/* ==========================================================================
+   WizTree-style Bottom Treemap Dock
+   ========================================================================== */
+
+.treemap-dock {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-strong);
+  min-height: 120px;
+}
+
+.treemap-dock-resizer {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+
+.treemap-dock-resizer:hover,
+.treemap-dock-resizer[data-dragging="true"] {
+  background: var(--accent);
+}
+
+.treemap-dock-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Modern 3-Pane Charts Side Panel (By Extension, File Types Donut, Hints)
+   ========================================================================== */
+
+.charts-side-panel {
+  width: 244px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface-alt);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 1060px) {
+  .charts-side-panel {
+    display: none;
+  }
+}
+
+.charts-side-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.charts-side-section:last-child {
+  border-bottom: none;
+}
+
+.charts-side-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.charts-ext-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.charts-ext-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.charts-hint-box {
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
 .fluent-grid-cell {
   position: relative;
   z-index: 1;

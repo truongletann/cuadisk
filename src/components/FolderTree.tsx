@@ -517,6 +517,30 @@ export function FolderTree({
       );
     }
 
+    if (col.key === "percent") {
+      const pctWidth = Math.min(100, Math.max(0, row.percentOfParent));
+      const level = pctWidth >= 75 ? "danger" : pctWidth >= 45 ? "warn" : "accent";
+      return (
+        <div
+          key={col.key}
+          role="cell"
+          className="fluent-grid-cell"
+          data-align="right"
+          style={{ width }}
+        >
+          <span className="pct-cell-wrap w-full">
+            <span
+              className="pct-cell-bar tree-pct-bar"
+              data-level={level}
+              aria-hidden="true"
+              style={{ width: `${pctWidth}%` }}
+            />
+            <span className="pct-cell-label">{formatPercent(row.percentOfParent)}</span>
+          </span>
+        </div>
+      );
+    }
+
     let content = "";
     switch (col.key) {
       case "size":
@@ -524,9 +548,6 @@ export function FolderTree({
         break;
       case "allocated":
         content = formatBytes(row.allocatedSize, unit);
-        break;
-      case "percent":
-        content = formatPercent(row.percentOfParent);
         break;
       case "files":
         content = formatCount(row.fileCount);
@@ -731,7 +752,6 @@ export function FolderTree({
 
                 const { row, isRoot } = item;
                 const isScope = row.nodeId === activeScopeId;
-                const pctWidth = Math.min(100, Math.max(0, row.percentOfParent));
                 const overlay = lookupOverlay(compareOverlay, row.path);
                 const deltaBytes = overlay
                   ? sizeMode === "allocated"
@@ -789,11 +809,6 @@ export function FolderTree({
                       ops.openContextMenu(e, row, [row]);
                     }}
                   >
-                    <div
-                      className="tree-pct-bar"
-                      aria-hidden="true"
-                      style={{ width: `${pctWidth}%` }}
-                    />
                     {activeColumns.map((col) => renderCell(col, item))}
                     {hasCompare && (
                       <>

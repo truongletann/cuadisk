@@ -35,6 +35,8 @@ export interface ScanTabState {
   progress: ScanProgressEvent | null;
   summary: ScanSummaryDto | null;
   activeScopeId: number;
+  scopeHistory: number[];
+  scopeHistoryIdx: number;
   scopeParents: Record<number, number>;
   scopePaths: Record<number, string>;
   activeFilter: FilterSpec | null;
@@ -71,6 +73,7 @@ export interface AppStoreState {
   density: DensityMode;
   locale: Locale;
   rightPaneOpen: boolean;
+  treemapDockOpen: boolean;
   hoveredNodeId: number | null;
   isElevated: boolean;
   filterBarText: string;
@@ -94,6 +97,8 @@ export interface AppStoreState {
   setDensity: (density: DensityMode) => void;
   setRightPaneOpen: (open: boolean) => void;
   toggleRightPane: () => void;
+  setTreemapDockOpen: (open: boolean) => void;
+  toggleTreemapDock: () => void;
   setHoveredNodeId: (nodeId: number | null) => void;
   setLocale: (locale: Locale) => void;
   toggleLocale: () => void;
@@ -115,6 +120,8 @@ export interface AppStoreState {
     nodeId: number,
     meta?: { parentId: number; path: string },
   ) => void;
+  navigateBack: (tabId: string) => void;
+  navigateForward: (tabId: string) => void;
   registerNodeMeta: (
     tabId: string,
     entries: Array<{ nodeId: number; parentId: number; path: string }>,
@@ -169,15 +176,16 @@ function createInitialData() {
     unit: "auto" as UnitMode,
     theme: "dark" as ThemeMode,
     density: "compact" as DensityMode,
-    locale: "vi" as Locale,
+    locale: "en" as Locale,
     rightPaneOpen: true,
+    treemapDockOpen: true,
     hoveredNodeId: null as number | null,
     isElevated: false,
     filterBarText: "",
     activeOp: null as OpsProgressEvent | null,
     toastError: null as string | null,
     settings: {
-      language: "vi" as Locale,
+      language: "en" as Locale,
       theme: "dark" as ThemeMode,
       alwaysElevate: false,
       excludePatterns: [] as string[],
@@ -243,6 +251,8 @@ function createActions(): Omit<
     setDensity: (density) => updateState(() => ({ density })),
     setRightPaneOpen: (rightPaneOpen) => updateState(() => ({ rightPaneOpen })),
     toggleRightPane: () => updateState((prev) => ({ rightPaneOpen: !prev.rightPaneOpen })),
+    setTreemapDockOpen: (treemapDockOpen) => updateState(() => ({ treemapDockOpen })),
+    toggleTreemapDock: () => updateState((prev) => ({ treemapDockOpen: !prev.treemapDockOpen })),
     setHoveredNodeId: (hoveredNodeId) =>
       updateState((prev) => (prev.hoveredNodeId === hoveredNodeId ? {} : { hoveredNodeId })),
     setLocale: (locale) =>
@@ -262,11 +272,11 @@ function createActions(): Omit<
       updateState(() => ({
         settings,
         theme: settings.theme === "light" ? "light" : "dark",
-        locale: settings.language === "en" ? "en" : "vi",
+        locale: settings.language === "vi" ? "vi" : "en",
       })),
     setSettingsState: (response) =>
       updateState(() => {
-        const language: Locale = response.language === "en" ? "en" : "vi";
+        const language: Locale = response.language === "vi" ? "vi" : "en";
         const theme: ThemeMode = response.theme === "light" ? "light" : "dark";
         return {
           locale: language,
@@ -303,6 +313,8 @@ function createActions(): Omit<
         progress: null,
         summary: null,
         activeScopeId: 0,
+        scopeHistory: [0],
+        scopeHistoryIdx: 0,
         scopeParents: {},
         scopePaths: {},
         activeFilter: null,
@@ -483,13 +495,47 @@ function createActions(): Omit<
             meta && tab.scopePaths[nodeId] !== meta.path
               ? { ...tab.scopePaths, [nodeId]: meta.path }
               : tab.scopePaths;
+          let nextHistory = tab.scopeHistory;
+          let nextHistoryIdx = tab.scopeHistoryIdx;
+          if (tab.activeScopeId !== nodeId) {
+            nextHistory = [...tab.scopeHistory.slice(0, tab.scopeHistoryIdx + 1), nodeId];
+            nextHistoryIdx = nextHistory.length - 1;
+          }
           return {
             ...tab,
             activeScopeId: nodeId,
+            scopeHistory: nextHistory,
+            scopeHistoryIdx: nextHistoryIdx,
             scopeParents: nextParents,
             scopePaths: nextPaths,
             selectedNodeIds: [],
             selectedBytes: 0,
+          };
+        }),
+      })),
+
+    navigateBack: (tabId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) => {
+          if (tab.id !== tabId || tab.scopeHistoryIdx <= 0) return tab;
+          const nextIdx = tab.scopeHistoryIdx - 1;
+          return {
+            ...tab,
+            scopeHistoryIdx: nextIdx,
+            activeScopeId: tab.scopeHistory[nextIdx],
+          };
+        }),
+      })),
+
+    navigateForward: (tabId) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) => {
+          if (tab.id !== tabId || tab.scopeHistoryIdx >= tab.scopeHistory.length - 1) return tab;
+          const nextIdx = tab.scopeHistoryIdx + 1;
+          return {
+            ...tab,
+            scopeHistoryIdx: nextIdx,
+            activeScopeId: tab.scopeHistory[nextIdx],
           };
         }),
       })),
@@ -573,6 +619,8 @@ function createActions(): Omit<
         progress: null,
         summary: { ...summary, isSnapshot: true },
         activeScopeId: summary.rootId,
+        scopeHistory: [summary.rootId],
+        scopeHistoryIdx: 0,
         scopeParents: {},
         scopePaths: {},
         activeFilter: null,
@@ -606,6 +654,8 @@ function createActions(): Omit<
         progress: null,
         summary: { ...summary, isSnapshot: true },
         activeScopeId: summary.rootId,
+        scopeHistory: [summary.rootId],
+        scopeHistoryIdx: 0,
         scopeParents: {},
         scopePaths: {},
         activeFilter: null,

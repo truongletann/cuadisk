@@ -568,12 +568,6 @@ export function FileViewTab({ tabId, scanId, scopeNodeId, rootId = 0 }: FileView
                       }}
                     >
                       <div
-                        className="tree-pct-bar"
-                        aria-hidden="true"
-                        style={{ width: `${pctWidth}%` }}
-                      />
-
-                      <div
                         role="cell"
                         className="fluent-grid-cell"
                         style={{ width: colWidths.name }}
@@ -645,9 +639,17 @@ export function FileViewTab({ tabId, scanId, scopeNodeId, rootId = 0 }: FileView
                         role="cell"
                         className="fluent-grid-cell"
                         data-align="right"
-                        style={{ width: colWidths.percent, color: "var(--text-secondary)" }}
+                        style={{ width: colWidths.percent }}
                       >
-                        {formatPercent(row.percentOfParent)}
+                        <span className="pct-cell-wrap w-full">
+                          <span
+                            className="pct-cell-bar tree-pct-bar"
+                            data-level={pctWidth >= 75 ? "danger" : pctWidth >= 45 ? "warn" : "accent"}
+                            aria-hidden="true"
+                            style={{ width: `${pctWidth}%` }}
+                          />
+                          <span className="pct-cell-label">{formatPercent(row.percentOfParent)}</span>
+                        </span>
                       </div>
 
                       <div

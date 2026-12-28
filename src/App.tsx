@@ -12,9 +12,12 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { BottomTreemapDock } from "./components/BottomTreemapDock";
+import { DrivesMiniDock } from "./components/DrivesMiniDock";
 import { FolderTree } from "./components/FolderTree";
 import { RightWorkspace } from "./components/RightWorkspace";
 import { ScanTabs } from "./components/ScanTabs";
+import { ScopeBar } from "./components/ScopeBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { StagingCollector } from "./components/StagingCollector";
 import { StatusBar } from "./components/StatusBar";
@@ -62,6 +65,8 @@ export default function App() {
   const theme = useAppStore((s) => s.theme);
   const density = useAppStore((s) => s.density);
   const rightPaneOpen = useAppStore((s) => s.rightPaneOpen);
+  const treemapDockOpen = useAppStore((s) => s.treemapDockOpen);
+  const activeView = useAppStore((s) => s.activeView);
   const locale = useAppStore((s) => s.locale);
   const drives = useAppStore((s) => s.drives);
   const isElevated = useAppStore((s) => s.isElevated);
@@ -1033,50 +1038,87 @@ export default function App() {
             )}
           </div>
         ) : (
-          <div ref={splitContainerRef} className="fluent-split">
+          <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
             <h1 className="sr-only">cuadisk</h1>
-            <div
-              className="fluent-split-left"
-              style={rightPaneOpen ? { width: leftPaneWidth } : { flex: 1, width: "100%" }}
-            >
-              <FolderTree
-                key={activeTab.scanId}
-                tabId={activeTab.id}
-                scanId={activeTab.scanId}
-                rootId={activeTab.summary?.rootId ?? 0}
-                rootLabel={activeTab.rootPath || activeTab.label}
-                compareOverlay={activeTab.compareResult?.entries}
-              />
-            </div>
+            <ScopeBar tab={activeTab} />
 
-            {rightPaneOpen && (
-              <>
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="Resize folder tree"
-                  tabIndex={0}
-                  className="fluent-splitter"
-                  data-dragging={draggingSplit}
-                  onMouseDown={handleSplitterMouseDown}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft") {
-                      e.preventDefault();
-                      setLeftPaneWidth((w) => Math.max(MIN_LEFT_PANE_PX, w - 20));
-                    } else if (e.key === "ArrowRight") {
-                      e.preventDefault();
-                      setLeftPaneWidth((w) => Math.min(MAX_LEFT_PANE_PX, w + 20));
+            <div ref={splitContainerRef} className="fluent-split">
+              <div
+                className="fluent-split-left"
+                style={rightPaneOpen ? { width: leftPaneWidth } : { flex: 1, width: "100%" }}
+              >
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <FolderTree
+                    key={activeTab.scanId}
+                    tabId={activeTab.id}
+                    scanId={activeTab.scanId}
+                    rootId={activeTab.summary?.rootId ?? 0}
+                    rootLabel={activeTab.rootPath || activeTab.label}
+                    compareOverlay={activeTab.compareResult?.entries}
+                  />
+                </div>
+                <DrivesMiniDock
+                  onSelectDrive={(root) => {
+                    const existing = useAppStore
+                      .getState()
+                      .tabs.find(
+                        (tb) =>
+                          tb.rootPath.replace(/\\+$/, "").toLowerCase() ===
+                          root.replace(/\\+$/, "").toLowerCase(),
+                      );
+                    if (existing) {
+                      useAppStore.getState().setActiveTab(existing.id);
+                    } else {
+                      useAppStore.getState().setSelectedTargets([root]);
+                      void handleScan([root]);
                     }
                   }}
                 />
+              </div>
 
-                <RightWorkspace
-                  tabId={activeTab.id}
-                  scanId={activeTab.scanId}
-                  scopeNodeId={activeTab.activeScopeId}
-                  rootId={activeTab.summary?.rootId ?? 0}
-                />
-              </>
+              {rightPaneOpen && (
+                <>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize folder tree"
+                    tabIndex={0}
+                    className="fluent-splitter"
+                    data-dragging={draggingSplit}
+                    onMouseDown={handleSplitterMouseDown}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        setLeftPaneWidth((w) => Math.max(MIN_LEFT_PANE_PX, w - 20));
+                      } else if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        setLeftPaneWidth((w) => Math.min(MAX_LEFT_PANE_PX, w + 20));
+                      }
+                    }}
+                  />
+
+                  <RightWorkspace
+                    tabId={activeTab.id}
+                    scanId={activeTab.scanId}
+                    scopeNodeId={activeTab.activeScopeId}
+                    rootId={activeTab.summary?.rootId ?? 0}
+                  />
+                </>
+              )}
+            </div>
+
+            {treemapDockOpen && activeView !== "charts" && (
+              <BottomTreemapDock
+                tabId={activeTab.id}
+                scanId={activeTab.scanId}
+                scopeNodeId={activeTab.activeScopeId}
+                rootId={activeTab.summary?.rootId ?? 0}
+                scopePath={
+                  activeTab.scopePaths[activeTab.activeScopeId] ??
+                  activeTab.rootPath ??
+                  activeTab.label
+                }
+              />
             )}
           </div>
         )}

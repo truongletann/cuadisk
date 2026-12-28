@@ -37,9 +37,9 @@ describe("appStore multi-tab state", () => {
     resetAppStore();
   });
 
-  it("defaults to Vietnamese, dark theme, logical size mode, and auto unit", () => {
+  it("defaults to English, dark theme, logical size mode, and auto unit", () => {
     const state = useAppStore.getState();
-    expect(state.locale).toBe("vi");
+    expect(state.locale).toBe("en");
     expect(state.theme).toBe("dark");
     expect(state.sizeMode).toBe("logical");
     expect(state.unit).toBe("auto");
@@ -125,7 +125,7 @@ describe("appStore multi-tab state", () => {
 
     const state = useAppStore.getState();
     expect(state.theme).toBe("light");
-    expect(state.locale).toBe("en");
+    expect(state.locale).toBe("vi");
     expect(state.sizeMode).toBe("allocated");
     expect(state.unit).toBe("mb");
   });
