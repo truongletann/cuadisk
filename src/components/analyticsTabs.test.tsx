@@ -226,12 +226,37 @@ describe("Task 10 analytics tabs (Charts, Extensions, Age)", () => {
     expect(miss).toBeNull();
   });
 
-  it("ChartsTab switches between Treemap, Pie, and Bar modes and drills down on folder slices", async () => {
+  it("ChartsTab renders DaisyDisk Sunburst by default, switches to Treemap, drills down, and stages items", async () => {
     render(<ChartsTab tabId={SUMMARY.scanId} scanId={SUMMARY.scanId} scopeNodeId={0} rootId={0} />);
 
+    // Default mode is Sunburst -> fetches computeCharts and renders concentric SVG
+    await waitFor(() => {
+      expect(ipc.computeCharts).toHaveBeenCalled();
+    });
+    expect(screen.getByTestId("charts-sunburst-svg")).toBeInTheDocument();
+
+    // No redundant Pie or Bar buttons remain
+    expect(screen.queryByRole("button", { name: "Pie" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bar" })).toBeNull();
+
+    // Clicking a file slice in legend selects it
+    fireEvent.click(await screen.findByTestId("chart-legend-12"));
+    expect(useAppStore.getState().tabs[0].selectedNodeIds).toEqual([12]);
+
+    // Stage folder slice into Cleanup Collector
+    fireEvent.click(await screen.findByTestId("chart-stage-10"));
+    expect(useAppStore.getState().stagedItems).toHaveLength(1);
+    expect(useAppStore.getState().stagedItems[0].nodeId).toBe(10);
+
+    // Clicking folder legend drills down into node 10
+    fireEvent.click(await screen.findByTestId("chart-legend-10"));
+    expect(useAppStore.getState().tabs[0].activeScopeId).toBe(10);
+
+    // Switch to Treemap mode -> calls computeTreemap and renders interactive canvas
+    fireEvent.click(screen.getByRole("button", { name: "Treemap" }));
     await waitFor(() => {
       expect(ipc.computeTreemap).toHaveBeenCalledWith(
-        expect.objectContaining({ scanId: SUMMARY.scanId, scopeNodeId: 0 }),
+        expect.objectContaining({ scanId: SUMMARY.scanId }),
       );
     });
 
@@ -254,33 +279,6 @@ describe("Task 10 analytics tabs (Charts, Extensions, Age)", () => {
 
     // Double-click directory rect -> drills down into node 10
     fireEvent.doubleClick(canvas, { clientX: 300, clientY: 250 });
-    expect(useAppStore.getState().tabs[0].activeScopeId).toBe(10);
-
-    // Switch to Pie mode -> calls computeCharts and renders SVG pie slices
-    fireEvent.click(screen.getByRole("button", { name: "Pie" }));
-    await waitFor(() => {
-      expect(ipc.computeCharts).toHaveBeenCalled();
-    });
-    expect(screen.getByTestId("charts-pie-svg")).toBeInTheDocument();
-
-    // Clicking a file slice in legend selects it; clicking a folder slice drills down
-    fireEvent.click(await screen.findByTestId("chart-legend-12"));
-    expect(useAppStore.getState().tabs[0].selectedNodeIds).toEqual([12]);
-
-    // Switch to Bar mode -> renders SVG bar chart
-    fireEvent.click(screen.getByRole("button", { name: "Bar" }));
-    expect(screen.getByTestId("charts-bar-svg")).toBeInTheDocument();
-
-    // Switch to Sunburst mode -> renders concentric SVG and lets user stage a slice to Collector
-    fireEvent.click(screen.getByRole("button", { name: "Sunburst" }));
-    expect(screen.getByTestId("charts-sunburst-svg")).toBeInTheDocument();
-
-    fireEvent.click(await screen.findByTestId("chart-stage-10"));
-    expect(useAppStore.getState().stagedItems).toHaveLength(1);
-    expect(useAppStore.getState().stagedItems[0].nodeId).toBe(10);
-
-    const videosLabel = await screen.findByTestId("chart-legend-10");
-    fireEvent.click(videosLabel);
     expect(useAppStore.getState().tabs[0].activeScopeId).toBe(10);
   });
 
@@ -380,7 +378,7 @@ describe("Task 10 analytics tabs (Charts, Extensions, Age)", () => {
     render(<RightWorkspace tabId={SUMMARY.scanId} scanId={SUMMARY.scanId} scopeNodeId={0} rootId={0} />);
 
     fireEvent.click(screen.getByRole("tab", { name: "Charts" }));
-    expect(await screen.findByTestId("treemap-canvas")).toBeInTheDocument();
+    expect(await screen.findByTestId("charts-sunburst-svg")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Extensions" }));
     expect(await screen.findByTestId("ext-group-summary")).toBeInTheDocument();

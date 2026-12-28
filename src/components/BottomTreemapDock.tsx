@@ -8,6 +8,62 @@ import { useAppStore } from "../store/appStore";
 import type { ThemeMode, TreemapRectDto, UnitMode } from "../types/api";
 import { getExtensionGroupColor, hitTestTreemap } from "./tabs/ChartsTab";
 
+const VIVID_EXT_PALETTE = [
+  "#dc3d34", // coral crimson
+  "#e67e22", // vivid amber
+  "#d49b16", // warm gold
+  "#1ca563", // emerald
+  "#0d9488", // deep teal
+  "#2575e6", // sapphire blue
+  "#7c4dff", // royal violet
+  "#c43e8c", // orchid magenta
+  "#3b82f6", // bright cobalt
+  "#e15a47", // vermilion
+];
+
+function hashString(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function getTreemapTileColor(rect: Pick<TreemapRectDto, "name" | "extensionGroup">): string {
+  if (rect.extensionGroup && rect.extensionGroup !== "other") {
+    return getExtensionGroupColor(rect.extensionGroup);
+  }
+  const dotIdx = rect.name.lastIndexOf(".");
+  const extKey =
+    dotIdx > 0 && dotIdx < rect.name.length - 1
+      ? rect.name.slice(dotIdx + 1).toLowerCase()
+      : rect.name.toLowerCase();
+  return VIVID_EXT_PALETTE[hashString(extKey) % VIVID_EXT_PALETTE.length];
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
 export function paintBeveledTreemap(
   canvas: HTMLCanvasElement,
   rects: TreemapRectDto[],
@@ -36,12 +92,12 @@ export function paintBeveledTreemap(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const bgFill = opts.theme === "dark" ? "#090d14" : "#e8edf5";
+  const bgFill = opts.theme === "dark" ? "#090d14" : "#e6ebf3";
   ctx.fillStyle = bgFill;
   ctx.fillRect(0, 0, width, height);
 
   const borderColor =
-    opts.theme === "dark" ? "rgba(9, 13, 20, 0.85)" : "rgba(255, 255, 255, 0.88)";
+    opts.theme === "dark" ? "rgba(9, 13, 20, 0.9)" : "rgba(255, 255, 255, 0.92)";
 
   for (let i = 0; i < rects.length; i += 1) {
     const r = rects[i];
@@ -49,61 +105,74 @@ export function paintBeveledTreemap(
 
     const isHovered = opts.hoveredNodeId === r.nodeId;
     const isSelected = opts.selectedNodeId === r.nodeId;
-    const baseColor = getExtensionGroupColor(r.extensionGroup);
+    const baseColor = getTreemapTileColor(r);
 
-    const x = r.x + 0.5;
-    const y = r.y + 0.5;
-    const rw = Math.max(0.5, r.w - 1);
-    const rh = Math.max(0.5, r.h - 1);
+    const pad = r.w >= 12 && r.h >= 12 ? 1.25 : 0.5;
+    const x = r.x + pad;
+    const y = r.y + pad;
+    const rw = Math.max(0.5, r.w - pad * 2);
+    const rh = Math.max(0.5, r.h - pad * 2);
+    const rounded = rw >= 16 && rh >= 16;
+
+    ctx.save();
+    if (rounded) {
+      drawRoundedRectPath(ctx, x, y, rw, rh, 3.5);
+      ctx.clip();
+    }
 
     ctx.fillStyle = baseColor;
-    ctx.globalAlpha = isHovered || isSelected ? 1 : 0.88;
+    ctx.globalAlpha = isHovered || isSelected ? 1 : 0.92;
     ctx.fillRect(x, y, rw, rh);
 
-    // Subtle cushion-bevel gradient for Windows 11 modern depth
-    if (rw >= 6 && rh >= 6 && typeof ctx.createLinearGradient === "function") {
-      const grad = ctx.createLinearGradient(x, y, x, y + rh);
-      grad.addColorStop(0, "rgba(255, 255, 255, 0.18)");
-      grad.addColorStop(0.45, "rgba(255, 255, 255, 0.02)");
-      grad.addColorStop(1, "rgba(0, 0, 0, 0.24)");
+    // Rich diagonal sheen + bottom depth for clean Windows 11 cushion blocks
+    if (rw >= 8 && rh >= 8 && typeof ctx.createLinearGradient === "function") {
+      const grad = ctx.createLinearGradient(x, y, x + rw * 0.25, y + rh);
+      grad.addColorStop(0, "rgba(255, 255, 255, 0.22)");
+      grad.addColorStop(0.35, "rgba(255, 255, 255, 0.04)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0.28)");
       ctx.globalAlpha = 1;
       ctx.fillStyle = grad;
       ctx.fillRect(x, y, rw, rh);
     }
 
     if (isHovered || isSelected) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
       ctx.fillRect(x, y, rw, rh);
     }
 
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = isSelected ? 2 : isHovered ? 1.5 : 1;
-    ctx.strokeStyle = isSelected || isHovered ? "#ffffff" : borderColor;
-    ctx.strokeRect(x, y, rw, rh);
-
-    if (rw >= 48 && rh >= 18) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x + 3, y + 2, rw - 6, rh - 4);
-      ctx.clip();
-
-      const bigTile = rw >= 130 && rh >= 52;
+    if (rw >= 52 && rh >= 22) {
+      const bigTile = rw >= 140 && rh >= 56;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+      ctx.shadowBlur = 3;
+      ctx.shadowOffsetY = 1;
       ctx.font = bigTile
-        ? '700 12.5px "Segoe UI Variable Text", "Segoe UI", sans-serif'
+        ? '700 13px "Segoe UI Variable Text", "Segoe UI", sans-serif'
         : '600 11px "Segoe UI Variable Text", "Segoe UI", sans-serif';
       ctx.fillStyle = "#ffffff";
       ctx.textBaseline = "top";
-      ctx.fillText(r.name, x + 6, y + 5);
+      ctx.fillText(r.name, x + 7, y + 6);
 
-      if (rw >= 68 && rh >= 34) {
+      if (rw >= 70 && rh >= 38) {
         ctx.font = bigTile
           ? '600 11.5px "Cascadia Mono", "Consolas", monospace'
-          : '400 10px "Cascadia Mono", "Consolas", monospace';
-        ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
-        ctx.fillText(formatBytes(r.bytes, opts.unit), x + 6, y + (bigTile ? 22 : 19));
+          : '500 10px "Cascadia Mono", "Consolas", monospace';
+        ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.fillText(formatBytes(r.bytes, opts.unit), x + 7, y + (bigTile ? 24 : 20));
       }
+      ctx.shadowColor = "transparent";
+      ctx.shadowBlur = 0;
+    }
 
-      ctx.restore();
+    ctx.restore();
+
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = isSelected ? 2 : isHovered ? 1.6 : 1;
+    ctx.strokeStyle = isSelected || isHovered ? "#ffffff" : borderColor;
+    if (rounded) {
+      drawRoundedRectPath(ctx, x, y, rw, rh, 3.5);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(x, y, rw, rh);
     }
   }
 }

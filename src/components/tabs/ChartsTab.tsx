@@ -2,15 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   ArrowUp,
-  BarChart2,
+  ChevronRight,
   Disc,
   File,
   Folder,
+  HardDrive,
   Layers,
   LayoutGrid,
   Loader2,
-  PieChart,
   ShieldAlert,
+  Trash2,
 } from "lucide-react";
 import { formatBytes, formatCount, formatPercent } from "../../lib/format";
 import { t } from "../../lib/i18n";
@@ -38,46 +39,47 @@ export interface ChartsTabProps {
   rootId?: number;
 }
 
-export type ChartSubMode = "sunburst" | "treemap" | "pie" | "bar";
+export type ChartSubMode = "sunburst" | "treemap";
 
 export const EXTENSION_GROUP_COLORS: Record<string, string> = {
-  video: "#7c3aed",
-  archive: "#d97706",
-  code: "#2563eb",
-  image: "#059669",
-  audio: "#db2777",
-  disk_image: "#dc2626",
-  document: "#0891b2",
-  other: "#475569",
+  video: "#3b6cf2",
+  archive: "#e07b1a",
+  code: "#0ea5c6",
+  image: "#1ca563",
+  audio: "#7c4dff",
+  disk_image: "#dc3d34",
+  document: "#0d9488",
+  other: "#6366f1",
 };
 
 const EXTENSION_GROUP_ORDER = [
+  "disk_image",
   "video",
   "archive",
-  "code",
-  "image",
   "audio",
-  "disk_image",
+  "image",
+  "code",
   "document",
   "other",
 ] as const;
 
-const SLICE_PALETTE = [
-  "#3b82f6",
-  "#8b5cf6",
-  "#10b981",
-  "#f59e0b",
-  "#ec4899",
-  "#06b6d4",
-  "#ef4444",
-  "#6366f1",
-  "#14b8a6",
-  "#f97316",
-  "#84cc16",
-  "#a855f7",
+// DaisyDisk-inspired spectral radial palette (base, ring-2 tint, ring-3 tint)
+const DAISY_SPECTRUM: Array<[string, string, string]> = [
+  ["#8b6cf6", "#a289f8", "#bca9fb"], // violet
+  ["#4f8df9", "#72a6fb", "#97bffc"], // cobalt blue
+  ["#38c996", "#5ed8ad", "#8ce5c6"], // emerald mint
+  ["#f5c842", "#f7d56b", "#fae398"], // sunlit yellow
+  ["#f58a42", "#f8a46c", "#fabf97"], // warm tangerine
+  ["#f05a7e", "#f47f9b", "#f8a5b9"], // coral rose
+  ["#e863b8", "#ee86c8", "#f4aad8"], // orchid pink
+  ["#38bdf8", "#65cdfa", "#95ddfc"], // sky cyan
+  ["#2dd4bf", "#5ee1d0", "#91ede1"], // aqua
+  ["#fb7185", "#fc93a3", "#fdb7c2"], // salmon
+  ["#a3e635", "#b9ec62", "#d0f393"], // lime
+  ["#c084fc", "#cfa0fd", "#dfbffe"], // lavender
 ];
 
-const OTHER_SLICE_COLOR = "#64748b";
+const OTHER_SLICE_COLOR = "#5b6577";
 
 export function getExtensionGroupColor(group: string): string {
   return EXTENSION_GROUP_COLORS[group] ?? EXTENSION_GROUP_COLORS.other;
@@ -102,9 +104,16 @@ export function hitTestTreemap<
   return best;
 }
 
-function getSliceColor(slice: ChartSliceDto, index: number): string {
-  if (slice.nodeId === null) return OTHER_SLICE_COLOR;
-  return SLICE_PALETTE[index % SLICE_PALETTE.length];
+function getSliceTriplet(slice: ChartSliceDto, idx: number): [string, string, string] {
+  if (slice.nodeId === null) return [OTHER_SLICE_COLOR, "#6b768a", "#7f8b9e"];
+  return DAISY_SPECTRUM[idx % DAISY_SPECTRUM.length];
+}
+
+function polarToCartesian(cx: number, cy: number, radius: number, angleRad: number) {
+  return {
+    x: cx + radius * Math.cos(angleRad),
+    y: cy + radius * Math.sin(angleRad),
+  };
 }
 
 function describeArcSlice(
@@ -115,21 +124,17 @@ function describeArcSlice(
   startAngle: number,
   endAngle: number,
 ): string {
-  const x1 = cx + rOuter * Math.cos(startAngle);
-  const y1 = cy + rOuter * Math.sin(startAngle);
-  const x2 = cx + rOuter * Math.cos(endAngle);
-  const y2 = cy + rOuter * Math.sin(endAngle);
-  const x3 = cx + rInner * Math.cos(endAngle);
-  const y3 = cy + rInner * Math.sin(endAngle);
-  const x4 = cx + rInner * Math.cos(startAngle);
-  const y4 = cy + rInner * Math.sin(startAngle);
-  const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
-
+  const sweep = endAngle - startAngle;
+  const largeArc = sweep > Math.PI ? 1 : 0;
+  const p1 = polarToCartesian(cx, cy, rOuter, startAngle);
+  const p2 = polarToCartesian(cx, cy, rOuter, endAngle);
+  const p3 = polarToCartesian(cx, cy, rInner, endAngle);
+  const p4 = polarToCartesian(cx, cy, rInner, startAngle);
   return [
-    `M ${x1.toFixed(2)} ${y1.toFixed(2)}`,
-    `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-    `L ${x3.toFixed(2)} ${y3.toFixed(2)}`,
-    `A ${rInner} ${rInner} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)}`,
+    `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
+    `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+    `L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`,
+    `A ${rInner} ${rInner} 0 ${largeArc} 0 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
     "Z",
   ].join(" ");
 }
@@ -146,7 +151,8 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const scopePath =
     tab?.scopePaths[scopeNodeId] ?? (scopeNodeId === rootId ? tab?.rootPath ?? "" : "");
 
-  const [subMode, setSubMode] = useState<ChartSubMode>("treemap");
+  // Sunburst (DaisyDisk-style) is primary; Treemap is the vivid block map view
+  const [subMode, setSubMode] = useState<ChartSubMode>("sunburst");
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({
     width: 800,
     height: 480,
@@ -161,6 +167,14 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const [slices, setSlices] = useState<ChartSliceDto[]>([]);
   const [chartsLoading, setChartsLoading] = useState(false);
   const [localHoveredSliceIdx, setLocalHoveredSliceIdx] = useState<number | null>(null);
+  const [focusedSliceIdx, setFocusedSliceIdx] = useState<number | null>(null);
+  const [ring2Children, setRing2Children] = useState<Record<number, NodeRowDto[]>>({});
+  const [ring3Children, setRing3Children] = useState<Record<number, NodeRowDto[]>>({});
+  const [hoveredOuter, setHoveredOuter] = useState<{
+    parentIdx: number;
+    child: NodeRowDto;
+    depth: 2 | 3;
+  } | null>(null);
 
   const syncedSliceIdx = useMemo(() => {
     if (globalHoveredNodeId === null) return null;
@@ -169,6 +183,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   }, [globalHoveredNodeId, slices]);
 
   const hoveredSliceIdx = localHoveredSliceIdx ?? syncedSliceIdx;
+  const activeInspectIdx = hoveredSliceIdx ?? focusedSliceIdx;
 
   const setHoveredSliceIdx = useCallback(
     (idx: number | null) => {
@@ -178,11 +193,6 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     },
     [setGlobalHoveredNodeId, slices],
   );
-  const [sunburstOuter, setSunburstOuter] = useState<Record<number, NodeRowDto[]>>({});
-  const [hoveredOuter, setHoveredOuter] = useState<{
-    parentIdx: number;
-    child: NodeRowDto;
-  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -191,7 +201,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const chartsGenRef = useRef(0);
   const rafRef = useRef<number | null>(null);
 
-  // Measure treemap container with ResizeObserver + 120ms debounce on resize
+  // Measure treemap container with ResizeObserver + debounce
   useEffect(() => {
     if (subMode !== "treemap") return;
     const el = containerRef.current;
@@ -205,35 +215,27 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       const height = Math.floor(
         rect.height > 0 ? rect.height : el.clientHeight > 0 ? el.clientHeight : 480,
       );
-      return { width, height };
+      setCanvasSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
     };
 
-    const initial = readSize();
-    if (initial.width > 0 && initial.height > 0) {
-      setCanvasSize((prev) =>
-        prev.width === initial.width && prev.height === initial.height ? prev : initial,
-      );
-    }
+    readSize();
 
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
+    const observer = new ResizeObserver(() => {
       if (resizeTimerRef.current !== null) {
         window.clearTimeout(resizeTimerRef.current);
       }
       resizeTimerRef.current = window.setTimeout(() => {
         resizeTimerRef.current = null;
-        const next = readSize();
-        if (next.width > 0 && next.height > 0) {
-          setCanvasSize((prev) =>
-            prev.width === next.width && prev.height === next.height ? prev : next,
-          );
-        }
+        readSize();
       }, 120);
     });
-    ro.observe(el);
+    observer.observe(el);
 
     return () => {
-      ro.disconnect();
+      observer.disconnect();
       if (resizeTimerRef.current !== null) {
         window.clearTimeout(resizeTimerRef.current);
         resizeTimerRef.current = null;
@@ -241,26 +243,19 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     };
   }, [subMode]);
 
-  useEffect(() => {
-    setHoveredRect(null);
-    setSelectedNodeId(null);
-    setHoveredSliceIdx(null);
-  }, [scanId, scopeNodeId]);
-
   // Fetch treemap rectangles
   useEffect(() => {
     if (subMode !== "treemap") return;
-    if (canvasSize.width <= 0 || canvasSize.height <= 0) return;
-
     const gen = ++treemapGenRef.current;
     setTreemapLoading(true);
+    setHoveredRect(null);
     computeTreemap({
       scanId,
       scopeNodeId,
-      width: canvasSize.width,
-      height: canvasSize.height,
+      width: Math.max(64, canvasSize.width),
+      height: Math.max(64, canvasSize.height),
       sizeMode,
-      maxRects: 1200,
+      maxRects: 500,
     })
       .then((res) => {
         if (gen !== treemapGenRef.current) return;
@@ -278,50 +273,96 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       });
   }, [subMode, scanId, scopeNodeId, canvasSize.width, canvasSize.height, sizeMode, dataVersion]);
 
-  // Fetch sunburst/pie/bar chart slices (+ outer ring children for concentric Sunburst)
+  // Fetch DaisyDisk Sunburst slices + depth-2 & depth-3 radial petals
   useEffect(() => {
-    if (subMode === "treemap") return;
+    if (subMode !== "sunburst") return;
     const gen = ++chartsGenRef.current;
     setChartsLoading(true);
     setHoveredOuter(null);
+    setFocusedSliceIdx(null);
+
     computeCharts({
       scanId,
       scopeNodeId,
       sizeMode,
       topN: 12,
     })
-      .then((res) => {
+      .then(async (res) => {
         if (gen !== chartsGenRef.current) return;
         setSlices(res);
-        if (subMode === "sunburst" && typeof getTreeChildren === "function") {
-          const dirSlices = res.filter((s) => s.isDir && s.nodeId !== null).slice(0, 6);
-          if (dirSlices.length === 0) {
-            setSunburstOuter({});
-            return;
-          }
-          Promise.all(
-            dirSlices.map((s) =>
-              getTreeChildren({
-                scanId,
-                parentId: s.nodeId!,
-                sortBy: sizeMode === "allocated" ? "allocated" : "size",
-                sortDir: "desc",
-                sizeMode,
-                offset: 0,
-                limit: 6,
-              })
-                .then((page) => [s.nodeId!, page.items] as const)
-                .catch(() => [s.nodeId!, [] as NodeRowDto[]] as const),
-            ),
-          ).then((pairs) => {
-            if (gen !== chartsGenRef.current) return;
-            const map: Record<number, NodeRowDto[]> = {};
-            for (const [pid, items] of pairs) {
-              map[pid] = items;
-            }
-            setSunburstOuter(map);
-          });
+        const firstDirIdx = res.findIndex((s) => s.nodeId !== null);
+        setFocusedSliceIdx(firstDirIdx >= 0 ? firstDirIdx : null);
+
+        if (typeof getTreeChildren !== "function") return;
+        const dirSlices = res.filter((s) => s.isDir && s.nodeId !== null).slice(0, 8);
+        if (dirSlices.length === 0) {
+          setRing2Children({});
+          setRing3Children({});
+          return;
         }
+
+        const r2Pairs = await Promise.all(
+          dirSlices.map((s) =>
+            getTreeChildren({
+              scanId,
+              parentId: s.nodeId!,
+              sortBy: sizeMode === "allocated" ? "allocated" : "size",
+              sortDir: "desc",
+              sizeMode,
+              offset: 0,
+              limit: 8,
+            })
+              .then((page) => [s.nodeId!, page.items] as const)
+              .catch(() => [s.nodeId!, [] as NodeRowDto[]] as const),
+          ),
+        );
+        if (gen !== chartsGenRef.current) return;
+
+        const r2Map: Record<number, NodeRowDto[]> = {};
+        const topDepth2Dirs: NodeRowDto[] = [];
+        for (const [pid, items] of r2Pairs) {
+          r2Map[pid] = items;
+          for (const child of items) {
+            if (child.isDir && child.hasChildren) {
+              topDepth2Dirs.push(child);
+            }
+          }
+        }
+        setRing2Children(r2Map);
+
+        // Fetch depth-3 grandchildren for the biggest depth-2 branches (DaisyDisk outer petals)
+        topDepth2Dirs.sort((a, b) => {
+          const ab = sizeMode === "allocated" ? a.allocatedSize : a.logicalSize;
+          const bb = sizeMode === "allocated" ? b.allocatedSize : b.logicalSize;
+          return bb - ab;
+        });
+        const r3Targets = topDepth2Dirs.slice(0, 8);
+        if (r3Targets.length === 0) {
+          setRing3Children({});
+          return;
+        }
+
+        const r3Pairs = await Promise.all(
+          r3Targets.map((child) =>
+            getTreeChildren({
+              scanId,
+              parentId: child.nodeId,
+              sortBy: sizeMode === "allocated" ? "allocated" : "size",
+              sortDir: "desc",
+              sizeMode,
+              offset: 0,
+              limit: 6,
+            })
+              .then((page) => [child.nodeId, page.items] as const)
+              .catch(() => [child.nodeId, [] as NodeRowDto[]] as const),
+          ),
+        );
+        if (gen !== chartsGenRef.current) return;
+        const r3Map: Record<number, NodeRowDto[]> = {};
+        for (const [pid, items] of r3Pairs) {
+          r3Map[pid] = items;
+        }
+        setRing3Children(r3Map);
       })
       .catch((err) => {
         if (gen === chartsGenRef.current) {
@@ -340,7 +381,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     [rects],
   );
 
-  // Fetch By Extension summary for the modern 3-pane right sidebar in Treemap mode
+  // Fetch By Extension summary for Treemap right sidebar
   useEffect(() => {
     if (subMode !== "treemap" || typeof getExtensionsSummary !== "function") return;
     let cancelled = false;
@@ -375,7 +416,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     });
   }, [extBuckets]);
 
-  // Paint DPI-scaled cushion-bevel treemap canvas at 60fps via rAF
+  // Paint DPI-scaled vivid cushion treemap canvas at 60fps via rAF
   useEffect(() => {
     if (subMode !== "treemap") return;
     const canvas = canvasRef.current;
@@ -466,7 +507,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     useAppStore.getState().setScope(tabId, parentId);
   }, [rootId, scopeNodeId, tab, tabId]);
 
-  const handleSliceClick = useCallback(
+  const handleSliceDrill = useCallback(
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null) return;
       const store = useAppStore.getState();
@@ -487,14 +528,9 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     [slices],
   );
 
-  const maxSliceBytes = useMemo(
-    () => slices.reduce((max, s) => (s.bytes > max ? s.bytes : max), 0),
-    [slices],
-  );
-
   const isLoading = subMode === "treemap" ? treemapLoading : chartsLoading;
 
-  const pieArcs = useMemo(() => {
+  const ring1Arcs = useMemo(() => {
     if (slices.length === 0 || chartsTotalBytes <= 0) return [];
     let angle = -Math.PI / 2;
     return slices.map((slice, idx) => {
@@ -503,10 +539,13 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       const startAngle = angle;
       const endAngle = angle + sweep;
       angle = endAngle;
+      const [c1, c2, c3] = getSliceTriplet(slice, idx);
       return {
         slice,
         index: idx,
-        color: getSliceColor(slice, idx),
+        color: c1,
+        color2: c2,
+        color3: c3,
         startAngle,
         endAngle,
         isFullCircle: slices.filter((s) => s.bytes > 0).length === 1 || fraction >= 0.9999,
@@ -514,9 +553,18 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     });
   }, [slices, chartsTotalBytes]);
 
-  const sunburstOuterArcs = useMemo(() => {
-    if (subMode !== "sunburst") return [];
-    const arcs: Array<{
+  const { ring2Arcs, ring3Arcs } = useMemo(() => {
+    if (subMode !== "sunburst") return { ring2Arcs: [], ring3Arcs: [] };
+    const r2: Array<{
+      key: string;
+      parentIdx: number;
+      child: NodeRowDto;
+      color: string;
+      color3: string;
+      startAngle: number;
+      endAngle: number;
+    }> = [];
+    const r3: Array<{
       key: string;
       parentIdx: number;
       child: NodeRowDto;
@@ -524,35 +572,63 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       startAngle: number;
       endAngle: number;
     }> = [];
-    for (const parent of pieArcs) {
+
+    for (const parent of ring1Arcs) {
       if (!parent.slice.isDir || parent.slice.nodeId === null) continue;
-      const children = sunburstOuter[parent.slice.nodeId];
+      const children = ring2Children[parent.slice.nodeId];
       if (!children || children.length === 0) continue;
       const parentBytes = parent.slice.bytes || 1;
       const span = parent.endAngle - parent.startAngle;
       let cursor = parent.startAngle;
+
       for (const child of children) {
         const bytes = sizeMode === "allocated" ? child.allocatedSize : child.logicalSize;
         if (bytes <= 0) continue;
         const frac = Math.min(1, bytes / parentBytes);
         const sweep = span * frac;
-        if (sweep < 0.025) continue;
+        if (sweep < 0.018) continue;
         const nextCursor = Math.min(parent.endAngle, cursor + sweep);
-        if (nextCursor - cursor > 0.015) {
-          arcs.push({
-            key: `${parent.slice.nodeId}-${child.nodeId}`,
+        if (nextCursor - cursor > 0.012) {
+          r2.push({
+            key: `r2-${parent.slice.nodeId}-${child.nodeId}`,
             parentIdx: parent.index,
             child,
-            color: parent.color,
+            color: parent.color2,
+            color3: parent.color3,
             startAngle: cursor,
             endAngle: nextCursor,
           });
+
+          // Depth-3 outer petals
+          const grandkids = ring3Children[child.nodeId];
+          if (grandkids && grandkids.length > 0) {
+            let gCursor = cursor;
+            const gSpan = nextCursor - cursor;
+            for (const gk of grandkids) {
+              const gBytes = sizeMode === "allocated" ? gk.allocatedSize : gk.logicalSize;
+              if (gBytes <= 0) continue;
+              const gSweep = gSpan * Math.min(1, gBytes / bytes);
+              if (gSweep < 0.012) continue;
+              const gNext = Math.min(nextCursor, gCursor + gSweep);
+              if (gNext - gCursor > 0.008) {
+                r3.push({
+                  key: `r3-${child.nodeId}-${gk.nodeId}`,
+                  parentIdx: parent.index,
+                  child: gk,
+                  color: parent.color3,
+                  startAngle: gCursor,
+                  endAngle: gNext,
+                });
+              }
+              gCursor = gNext;
+            }
+          }
         }
         cursor = nextCursor;
       }
     }
-    return arcs;
-  }, [pieArcs, sizeMode, subMode, sunburstOuter]);
+    return { ring2Arcs: r2, ring3Arcs: r3 };
+  }, [ring1Arcs, ring2Children, ring3Children, sizeMode, subMode]);
 
   const stageSliceToCollector = useCallback(
     (slice: ChartSliceDto) => {
@@ -573,6 +649,39 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     },
     [rootId, scanId, scopePath],
   );
+
+  const stageNodeToCollector = useCallback(
+    (node: NodeRowDto) => {
+      if (node.nodeId === rootId) return;
+      useAppStore.getState().stageItems([
+        {
+          scanId,
+          nodeId: node.nodeId,
+          name: node.name,
+          path: node.path,
+          bytes: sizeMode === "allocated" ? node.allocatedSize : node.logicalSize,
+          isDir: node.isDir,
+          flags: node.flags,
+          extension: node.extension,
+        },
+      ]);
+    },
+    [rootId, scanId, sizeMode],
+  );
+
+  const activeInspectSlice =
+    activeInspectIdx !== null ? (slices[activeInspectIdx] ?? null) : null;
+  const activeInspectColor =
+    activeInspectIdx !== null && activeInspectSlice
+      ? getSliceTriplet(activeInspectSlice, activeInspectIdx)[0]
+      : "var(--accent)";
+  const activeInspectChildren =
+    activeInspectSlice && activeInspectSlice.nodeId !== null
+      ? (ring2Children[activeInspectSlice.nodeId] ?? [])
+      : [];
+
+  const scopeTitle =
+    scopePath.split("\\").filter(Boolean).pop() || scopePath || t(locale, "charts.root");
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">
@@ -597,26 +706,6 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           >
             <LayoutGrid size={12} />
             {t(locale, "charts.treemap")}
-          </button>
-          <button
-            type="button"
-            className="fluent-segmented-item flex items-center gap-1"
-            data-active={subMode === "pie"}
-            aria-pressed={subMode === "pie"}
-            onClick={() => setSubMode("pie")}
-          >
-            <PieChart size={12} />
-            {t(locale, "charts.pie")}
-          </button>
-          <button
-            type="button"
-            className="fluent-segmented-item flex items-center gap-1"
-            data-active={subMode === "bar"}
-            aria-pressed={subMode === "bar"}
-            onClick={() => setSubMode("bar")}
-          >
-            <BarChart2 size={12} />
-            {t(locale, "charts.bar")}
           </button>
         </div>
 
@@ -650,9 +739,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           <span>
             {subMode === "sunburst"
               ? t(locale, "charts.sunburstHint")
-              : subMode === "treemap"
-                ? t(locale, "charts.doubleClickHint")
-                : t(locale, "charts.clickSliceHint")}
+              : t(locale, "charts.doubleClickHint")}
           </span>
         </span>
       </div>
@@ -870,446 +957,479 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           {t(locale, "charts.empty")}
         </div>
       ) : (
-        <div className="flex flex-1 min-h-0 min-w-0 overflow-auto p-4 gap-6 flex-wrap md:flex-nowrap">
-          <div className="flex flex-1 items-center justify-center min-w-[260px]">
-            {subMode === "sunburst" ? (
-              <svg
-                data-testid="charts-sunburst-svg"
-                viewBox="0 0 340 340"
-                className="w-full max-w-[380px] max-h-[380px]"
-                role="img"
-                aria-label={t(locale, "charts.modeSunburst")}
-              >
-                {/* Outer depth-2 concentric ring */}
-                {sunburstOuterArcs.map((arc) => {
-                  const isFocused = hoveredOuter?.child.nodeId === arc.child.nodeId;
-                  const dimmed =
-                    (hoveredSliceIdx !== null && hoveredSliceIdx !== arc.parentIdx) ||
-                    (hoveredOuter !== null && !isFocused);
-                  const d = describeArcSlice(
-                    170,
-                    170,
-                    isFocused ? 160 : 154,
-                    118,
-                    arc.startAngle,
-                    arc.endAngle,
-                  );
-                  return (
-                    <path
-                      key={arc.key}
-                      d={d}
-                      fill={arc.color}
-                      fillOpacity={isFocused ? 0.92 : dimmed ? 0.22 : 0.56}
-                      stroke="var(--bg-surface)"
-                      strokeWidth={1.25}
-                      className="sunburst-arc"
-                      onMouseEnter={() => {
-                        setHoveredOuter({ parentIdx: arc.parentIdx, child: arc.child });
-                        setHoveredSliceIdx(arc.parentIdx);
-                      }}
-                      onMouseLeave={() => {
-                        setHoveredOuter(null);
-                        setHoveredSliceIdx(null);
-                      }}
-                      onClick={() => {
-                        const bytes =
-                          sizeMode === "allocated"
-                            ? arc.child.allocatedSize
-                            : arc.child.logicalSize;
-                        useAppStore.getState().setSelection(tabId, [arc.child.nodeId], bytes);
-                      }}
-                      onDoubleClick={() => {
-                        if (arc.child.isDir) {
-                          useAppStore.getState().setScope(tabId, arc.child.nodeId, {
-                            parentId: arc.child.parentId,
-                            path: arc.child.path,
-                          });
-                        }
-                      }}
-                    >
-                      <title>{`${arc.child.name} — ${formatBytes(
-                        sizeMode === "allocated"
-                          ? arc.child.allocatedSize
-                          : arc.child.logicalSize,
-                        unit,
-                      )}`}</title>
-                    </path>
-                  );
-                })}
-
-                {/* Inner depth-1 primary ring */}
-                {pieArcs.map((arc) => {
-                  const isHovered = hoveredSliceIdx === arc.index && hoveredOuter === null;
-                  const dimmed = hoveredSliceIdx !== null && hoveredSliceIdx !== arc.index;
-                  const clickable = arc.slice.nodeId !== null;
-                  const rOuter = isHovered ? 116 : 114;
-                  const rInner = 64;
-
-                  return arc.isFullCircle ? (
-                    <circle
-                      key={arc.index}
-                      cx={170}
-                      cy={170}
-                      r={89}
-                      fill="none"
-                      stroke={arc.color}
-                      strokeWidth={50}
-                      opacity={dimmed ? 0.35 : 0.95}
-                      className="sunburst-arc"
-                      onMouseEnter={() => setHoveredSliceIdx(arc.index)}
-                      onMouseLeave={() => setHoveredSliceIdx(null)}
-                      onClick={() => handleSliceClick(arc.slice)}
-                    />
-                  ) : (
-                    <path
-                      key={arc.index}
-                      d={describeArcSlice(170, 170, rOuter, rInner, arc.startAngle, arc.endAngle)}
-                      fill={arc.color}
-                      fillOpacity={dimmed ? 0.32 : isHovered ? 1 : 0.88}
-                      stroke="var(--bg-surface)"
-                      strokeWidth={1.6}
-                      className="sunburst-arc"
-                      style={{ cursor: clickable ? "pointer" : "default" }}
-                      onMouseEnter={() => {
-                        setHoveredOuter(null);
-                        setHoveredSliceIdx(arc.index);
-                      }}
-                      onMouseLeave={() => setHoveredSliceIdx(null)}
-                      onClick={() => handleSliceClick(arc.slice)}
-                    >
-                      <title>{`${arc.slice.label} — ${formatBytes(arc.slice.bytes, unit)} (${formatPercent(arc.slice.percent)})`}</title>
-                    </path>
-                  );
-                })}
-
-                {/* Interactive Sunburst center hub */}
-                <g
-                  style={{ cursor: scopeNodeId !== rootId ? "pointer" : "default" }}
-                  onClick={() => {
-                    if (scopeNodeId !== rootId) handleGoUp();
-                  }}
-                >
-                  <circle
-                    cx={170}
-                    cy={170}
-                    r={60}
-                    fill="var(--bg-surface-alt)"
-                    stroke="var(--border-subtle)"
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={170}
-                    y={158}
-                    textAnchor="middle"
-                    fill="var(--text-primary)"
-                    fontSize={12}
-                    fontWeight={700}
+        <div className="daisy-sunburst-layout">
+          <div className="daisy-canvas-stage">
+            <svg
+              data-testid="charts-sunburst-svg"
+              viewBox="0 0 420 420"
+              className="w-full max-w-[440px] max-h-[440px]"
+              role="img"
+              aria-label={t(locale, "charts.modeSunburst")}
+            >
+              {/* Ring 3: outer delicate petals (depth 3) */}
+              {ring3Arcs.map((arc) => {
+                const isFocused = hoveredOuter?.child.nodeId === arc.child.nodeId;
+                const dimmed =
+                  (activeInspectIdx !== null && activeInspectIdx !== arc.parentIdx) ||
+                  (hoveredOuter !== null && !isFocused);
+                return (
+                  <path
+                    key={arc.key}
+                    d={describeArcSlice(210, 210, isFocused ? 196 : 191, 164, arc.startAngle, arc.endAngle)}
+                    fill={arc.color}
+                    fillOpacity={dimmed ? 0.25 : isFocused ? 1 : 0.78}
+                    stroke={isFocused ? "#ffffff" : "var(--bg-surface)"}
+                    strokeWidth={isFocused ? 1.5 : 0.9}
+                    className="sunburst-arc"
+                    style={{ cursor: "pointer" }}
+                    onMouseEnter={() => {
+                      setHoveredSliceIdx(arc.parentIdx);
+                      setHoveredOuter({ parentIdx: arc.parentIdx, child: arc.child, depth: 3 });
+                    }}
+                    onMouseLeave={() => {
+                      setHoveredOuter(null);
+                      setHoveredSliceIdx(null);
+                    }}
+                    onClick={() => {
+                      const bytes =
+                        sizeMode === "allocated" ? arc.child.allocatedSize : arc.child.logicalSize;
+                      useAppStore.getState().setSelection(tabId, [arc.child.nodeId], bytes);
+                    }}
+                    onDoubleClick={() => {
+                      if (arc.child.isDir) {
+                        useAppStore.getState().setScope(tabId, arc.child.nodeId, {
+                          parentId: arc.child.parentId,
+                          path: arc.child.path,
+                        });
+                      }
+                    }}
                   >
-                    {(() => {
-                      const label = hoveredOuter
-                        ? hoveredOuter.child.name
-                        : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
-                          ? slices[hoveredSliceIdx].label
-                          : scopePath.split("\\").filter(Boolean).pop() ||
-                            scopePath ||
-                            t(locale, "charts.root");
-                      return label.length > 15 ? `${label.slice(0, 14)}…` : label;
-                    })()}
-                  </text>
-                  <text
-                    x={170}
-                    y={178}
-                    textAnchor="middle"
-                    fill="var(--accent-text)"
-                    fontSize={13}
-                    fontWeight={700}
-                    style={{ fontFamily: "var(--font-mono)" }}
-                  >
-                    {formatBytes(
-                      hoveredOuter
-                        ? sizeMode === "allocated"
-                          ? hoveredOuter.child.allocatedSize
-                          : hoveredOuter.child.logicalSize
-                        : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
-                          ? slices[hoveredSliceIdx].bytes
-                          : chartsTotalBytes,
+                    <title>{`${arc.child.name} — ${formatBytes(
+                      sizeMode === "allocated" ? arc.child.allocatedSize : arc.child.logicalSize,
                       unit,
-                    )}
-                  </text>
-                  <text
-                    x={170}
-                    y={196}
-                    textAnchor="middle"
-                    fill="var(--text-muted)"
-                    fontSize={10}
+                    )}`}</title>
+                  </path>
+                );
+              })}
+
+              {/* Ring 2: child folders/files (depth 2) */}
+              {ring2Arcs.map((arc) => {
+                const isFocused = hoveredOuter?.child.nodeId === arc.child.nodeId;
+                const dimmed =
+                  (activeInspectIdx !== null && activeInspectIdx !== arc.parentIdx) ||
+                  (hoveredOuter !== null && hoveredOuter.depth === 2 && !isFocused);
+                return (
+                  <path
+                    key={arc.key}
+                    d={describeArcSlice(210, 210, isFocused ? 164 : 161, 121, arc.startAngle, arc.endAngle)}
+                    fill={arc.color}
+                    fillOpacity={dimmed ? 0.3 : isFocused ? 1 : 0.86}
+                    stroke={isFocused ? "#ffffff" : "var(--bg-surface)"}
+                    strokeWidth={isFocused ? 1.8 : 1.1}
+                    className="sunburst-arc"
+                    style={{ cursor: "pointer" }}
+                    onMouseEnter={() => {
+                      setHoveredSliceIdx(arc.parentIdx);
+                      setHoveredOuter({ parentIdx: arc.parentIdx, child: arc.child, depth: 2 });
+                    }}
+                    onMouseLeave={() => {
+                      setHoveredOuter(null);
+                      setHoveredSliceIdx(null);
+                    }}
+                    onClick={() => {
+                      setFocusedSliceIdx(arc.parentIdx);
+                      const bytes =
+                        sizeMode === "allocated" ? arc.child.allocatedSize : arc.child.logicalSize;
+                      useAppStore.getState().setSelection(tabId, [arc.child.nodeId], bytes);
+                    }}
+                    onDoubleClick={() => {
+                      if (arc.child.isDir) {
+                        useAppStore.getState().setScope(tabId, arc.child.nodeId, {
+                          parentId: arc.child.parentId,
+                          path: arc.child.path,
+                        });
+                      }
+                    }}
                   >
-                    {hoveredOuter
-                      ? formatPercent(hoveredOuter.child.percentOfParent)
-                      : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
-                        ? formatPercent(slices[hoveredSliceIdx].percent)
-                        : scopeNodeId !== rootId
-                          ? t(locale, "charts.up")
-                          : t(locale, "charts.items", { count: formatCount(slices.length) })}
-                  </text>
-                </g>
-              </svg>
-            ) : subMode === "pie" ? (
-              <svg
-                data-testid="charts-pie-svg"
-                viewBox="0 0 280 280"
-                className="w-full max-w-[320px] max-h-[320px]"
-                role="img"
-                aria-label={t(locale, "charts.pie")}
+                    <title>{`${arc.child.name} — ${formatBytes(
+                      sizeMode === "allocated" ? arc.child.allocatedSize : arc.child.logicalSize,
+                      unit,
+                    )}`}</title>
+                  </path>
+                );
+              })}
+
+              {/* Ring 1: primary sectors (depth 1) with crisp white highlight on active branch */}
+              {ring1Arcs.map((arc) => {
+                const isHighlighted = activeInspectIdx === arc.index;
+                const dimmed = activeInspectIdx !== null && activeInspectIdx !== arc.index;
+                const clickable = arc.slice.nodeId !== null;
+                const rOuter = isHighlighted ? 121 : 118;
+                const rInner = 66;
+
+                return arc.isFullCircle ? (
+                  <circle
+                    key={arc.index}
+                    cx={210}
+                    cy={210}
+                    r={92}
+                    fill="none"
+                    stroke={arc.color}
+                    strokeWidth={52}
+                    opacity={dimmed ? 0.35 : 0.96}
+                    className="sunburst-arc"
+                    onMouseEnter={() => setHoveredSliceIdx(arc.index)}
+                    onMouseLeave={() => setHoveredSliceIdx(null)}
+                    onClick={() => {
+                      setFocusedSliceIdx(arc.index);
+                      if (!arc.slice.isDir) handleSliceDrill(arc.slice);
+                    }}
+                    onDoubleClick={() => handleSliceDrill(arc.slice)}
+                  />
+                ) : (
+                  <path
+                    key={arc.index}
+                    d={describeArcSlice(210, 210, rOuter, rInner, arc.startAngle, arc.endAngle)}
+                    fill={arc.color}
+                    fillOpacity={dimmed ? 0.34 : isHighlighted ? 1 : 0.9}
+                    stroke={isHighlighted ? "#ffffff" : "var(--bg-surface)"}
+                    strokeWidth={isHighlighted ? 2.2 : 1.5}
+                    className="sunburst-arc"
+                    style={{ cursor: clickable ? "pointer" : "default" }}
+                    onMouseEnter={() => {
+                      setHoveredOuter(null);
+                      setHoveredSliceIdx(arc.index);
+                    }}
+                    onMouseLeave={() => setHoveredSliceIdx(null)}
+                    onClick={() => {
+                      if (!clickable) return;
+                      setFocusedSliceIdx(arc.index);
+                      useAppStore.getState().setSelection(tabId, [arc.slice.nodeId!], arc.slice.bytes);
+                    }}
+                    onDoubleClick={() => handleSliceDrill(arc.slice)}
+                  >
+                    <title>{`${arc.slice.label} — ${formatBytes(arc.slice.bytes, unit)} (${formatPercent(arc.slice.percent)})`}</title>
+                  </path>
+                );
+              })}
+
+              {/* Center hub disk (DaisyDisk style) */}
+              <g
+                style={{ cursor: scopeNodeId !== rootId ? "pointer" : "default" }}
+                onClick={() => {
+                  if (scopeNodeId !== rootId) handleGoUp();
+                }}
               >
-                {pieArcs.map((arc) => {
-                  const isHovered = hoveredSliceIdx === arc.index;
-                  const midAngle = (arc.startAngle + arc.endAngle) / 2;
-                  const offset = isHovered ? 6 : 0;
-                  const tx = Math.cos(midAngle) * offset;
-                  const ty = Math.sin(midAngle) * offset;
-                  const clickable = arc.slice.nodeId !== null;
-
-                  return arc.isFullCircle ? (
-                    <circle
-                      key={arc.index}
-                      cx={140}
-                      cy={140}
-                      r={95}
-                      fill="none"
-                      stroke={arc.color}
-                      strokeWidth={50}
-                      style={{ cursor: clickable ? "pointer" : "default" }}
-                      onMouseEnter={() => setHoveredSliceIdx(arc.index)}
-                      onMouseLeave={() => setHoveredSliceIdx(null)}
-                      onClick={() => handleSliceClick(arc.slice)}
-                    />
-                  ) : (
-                    <path
-                      key={arc.index}
-                      d={describeArcSlice(140, 140, 120, 68, arc.startAngle, arc.endAngle)}
-                      fill={arc.color}
-                      fillOpacity={hoveredSliceIdx === null || isHovered ? 0.95 : 0.65}
-                      stroke="var(--bg-surface)"
-                      strokeWidth={1.5}
-                      transform={`translate(${tx.toFixed(2)}, ${ty.toFixed(2)})`}
-                      style={{ cursor: clickable ? "pointer" : "default", transition: "transform 120ms ease" }}
-                      onMouseEnter={() => setHoveredSliceIdx(arc.index)}
-                      onMouseLeave={() => setHoveredSliceIdx(null)}
-                      onClick={() => handleSliceClick(arc.slice)}
-                    />
-                  );
-                })}
-
+                <circle
+                  cx={210}
+                  cy={210}
+                  r={62}
+                  fill="var(--bg-mica)"
+                  stroke="var(--border-strong)"
+                  strokeWidth={2}
+                />
+                <circle
+                  cx={210}
+                  cy={210}
+                  r={57}
+                  fill="none"
+                  stroke="var(--border-subtle)"
+                  strokeWidth={1}
+                />
                 <text
-                  x={140}
-                  y={134}
+                  x={210}
+                  y={197}
                   textAnchor="middle"
-                  fill="var(--text-primary)"
-                  fontSize={13}
+                  fill="var(--text-secondary)"
+                  fontSize={11.5}
                   fontWeight={600}
                 >
-                  {hoveredSliceIdx !== null && slices[hoveredSliceIdx]
-                    ? formatBytes(slices[hoveredSliceIdx].bytes, unit)
-                    : formatBytes(chartsTotalBytes, unit)}
+                  {(() => {
+                    const label = hoveredOuter
+                      ? hoveredOuter.child.name
+                      : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
+                        ? slices[hoveredSliceIdx].label
+                        : scopeTitle;
+                    return label.length > 15 ? `${label.slice(0, 14)}…` : label;
+                  })()}
                 </text>
                 <text
-                  x={140}
-                  y={152}
+                  x={210}
+                  y={219}
+                  textAnchor="middle"
+                  fill="var(--text-primary)"
+                  fontSize={16}
+                  fontWeight={700}
+                  style={{ fontFamily: "var(--font-mono)" }}
+                >
+                  {formatBytes(
+                    hoveredOuter
+                      ? sizeMode === "allocated"
+                        ? hoveredOuter.child.allocatedSize
+                        : hoveredOuter.child.logicalSize
+                      : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
+                        ? slices[hoveredSliceIdx].bytes
+                        : chartsTotalBytes,
+                    unit,
+                  )}
+                </text>
+                <text
+                  x={210}
+                  y={237}
                   textAnchor="middle"
                   fill="var(--text-muted)"
-                  fontSize={10.5}
+                  fontSize={10}
                 >
-                  {hoveredSliceIdx !== null && slices[hoveredSliceIdx]
-                    ? slices[hoveredSliceIdx].label.slice(0, 18)
-                    : t(locale, "charts.items", { count: formatCount(slices.length) })}
+                  {hoveredOuter
+                    ? formatPercent(hoveredOuter.child.percentOfParent)
+                    : hoveredSliceIdx !== null && slices[hoveredSliceIdx]
+                      ? formatPercent(slices[hoveredSliceIdx].percent)
+                      : scopeNodeId !== rootId
+                        ? t(locale, "charts.up")
+                        : t(locale, "charts.items", { count: formatCount(slices.length) })}
                 </text>
-              </svg>
-            ) : (
-              <svg
-                data-testid="charts-bar-svg"
-                viewBox={`0 0 540 ${Math.max(120, slices.length * 30 + 16)}`}
-                className="w-full max-w-[620px]"
-                role="img"
-                aria-label={t(locale, "charts.bar")}
-              >
-                {slices.map((slice, idx) => {
-                  const y = 10 + idx * 30;
-                  const barMaxW = 240;
-                  const barW =
-                    maxSliceBytes > 0 ? Math.max(2, (slice.bytes / maxSliceBytes) * barMaxW) : 0;
-                  const isHovered = hoveredSliceIdx === idx;
-                  const color = getSliceColor(slice, idx);
-                  const clickable = slice.nodeId !== null;
-                  const shortLabel =
-                    slice.label.length > 20 ? `${slice.label.slice(0, 19)}…` : slice.label;
+              </g>
+            </svg>
 
-                  return (
-                    <g
-                      key={`${slice.nodeId ?? "other"}-${idx}`}
-                      style={{ cursor: clickable ? "pointer" : "default" }}
-                      onMouseEnter={() => setHoveredSliceIdx(idx)}
-                      onMouseLeave={() => setHoveredSliceIdx(null)}
-                      onClick={() => handleSliceClick(slice)}
-                    >
-                      <rect
-                        x={0}
-                        y={y - 2}
-                        width={540}
-                        height={26}
-                        rx={3}
-                        fill={isHovered ? "var(--bg-row-hover)" : "transparent"}
-                      />
-                      <text
-                        x={145}
-                        y={y + 15}
-                        textAnchor="end"
-                        fill="var(--text-primary)"
-                        fontSize={11}
-                        fontWeight={slice.isDir ? 600 : 400}
-                      >
-                        {shortLabel}
-                      </text>
-                      <rect
-                        x={156}
-                        y={y + 3}
-                        width={barMaxW}
-                        height={16}
-                        rx={2}
-                        fill="var(--bar-track)"
-                      />
-                      <rect
-                        x={156}
-                        y={y + 3}
-                        width={barW}
-                        height={16}
-                        rx={2}
-                        fill={color}
-                        fillOpacity={hoveredSliceIdx === null || isHovered ? 0.95 : 0.7}
-                      />
-                      <text
-                        x={406}
-                        y={y + 15}
-                        fill="var(--text-secondary)"
-                        fontSize={10.5}
-                      >
-                        {`${formatBytes(slice.bytes, unit)} (${formatPercent(slice.percent)})`}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+            {/* Floating DaisyDisk-style active sector callout */}
+            {(hoveredOuter || (hoveredSliceIdx !== null && slices[hoveredSliceIdx])) && (
+              <div className="daisy-callout">
+                <div className="text-[11.5px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                  {hoveredOuter ? hoveredOuter.child.name : slices[hoveredSliceIdx!].label}
+                </div>
+                <div
+                  className="num text-[14px] font-bold mt-0.5"
+                  style={{ textAlign: "left", color: activeInspectColor }}
+                >
+                  {formatBytes(
+                    hoveredOuter
+                      ? sizeMode === "allocated"
+                        ? hoveredOuter.child.allocatedSize
+                        : hoveredOuter.child.logicalSize
+                      : slices[hoveredSliceIdx!].bytes,
+                    unit,
+                  )}
+                </div>
+              </div>
             )}
           </div>
 
-          <div
-            className="flex flex-col gap-1 min-w-[260px] w-full md:w-[340px] shrink-0 overflow-y-auto"
-            style={{
-              borderLeft: "1px solid var(--border-subtle)",
-              paddingLeft: 14,
-            }}
-          >
-            {slices.map((slice, idx) => {
-              const color = getSliceColor(slice, idx);
-              const isHovered = hoveredSliceIdx === idx;
-              const clickable = slice.nodeId !== null;
-              const canStage = clickable && slice.nodeId !== rootId;
-              const childPath = scopePath
-                ? `${scopePath.replace(/[\\/]+$/, "")}\\${slice.label}`
-                : slice.label;
-              const safety = clickable
-                ? assessPathSafety({
-                    name: slice.label,
-                    path: childPath,
-                    isDir: slice.isDir,
-                  })
-                : null;
-              return (
-                <div
-                  key={`${slice.nodeId ?? "other"}-${idx}`}
-                  className="flex items-center gap-1"
-                  draggable={canStage}
-                  onDragStart={(e) => {
-                    if (!canStage || slice.nodeId === null) return;
-                    e.dataTransfer.setData(
-                      COLLECTOR_DRAG_MIME,
-                      JSON.stringify([
-                        {
-                          scanId,
-                          nodeId: slice.nodeId,
-                          name: slice.label,
-                          path: childPath,
-                          bytes: slice.bytes,
-                          isDir: slice.isDir,
-                        },
-                      ]),
-                    );
-                    e.dataTransfer.effectAllowed = "copy";
-                  }}
-                >
-                  <button
-                    type="button"
-                    data-testid={
-                      slice.nodeId !== null ? `chart-legend-${slice.nodeId}` : "chart-legend-other"
-                    }
-                    className="fluent-chart-legend-row flex-1 min-w-0"
-                    data-hovered={isHovered}
-                    disabled={!clickable}
-                    onMouseEnter={() => setHoveredSliceIdx(idx)}
-                    onMouseLeave={() => setHoveredSliceIdx(null)}
-                    onClick={() => handleSliceClick(slice)}
+          {/* DaisyDisk-inspired Right Inspector Sidebar */}
+          <aside className="daisy-sidebar" aria-label={t(locale, "charts.modeSunburst")}>
+            <div className="daisy-sidebar-header">
+              <div className="flex items-center gap-2 min-w-0">
+                <HardDrive size={15} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+                <div className="min-w-0">
+                  <div className="font-semibold text-[12.5px] truncate">{scopeTitle}</div>
+                  <div className="text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                    {t(locale, "charts.items", { count: formatCount(slices.length) })}
+                  </div>
+                </div>
+              </div>
+              <span className="num font-bold text-[12.5px] shrink-0">
+                {formatBytes(chartsTotalBytes, unit)}
+              </span>
+            </div>
+
+            <div className="daisy-list-scroll">
+              {slices.map((slice, idx) => {
+                const color = getSliceTriplet(slice, idx)[0];
+                const isActive = activeInspectIdx === idx;
+                const clickable = slice.nodeId !== null;
+                const canStage = clickable && slice.nodeId !== rootId;
+                const childPath = scopePath
+                  ? `${scopePath.replace(/[\\/]+$/, "")}\\${slice.label}`
+                  : slice.label;
+                const safety = clickable
+                  ? assessPathSafety({
+                      name: slice.label,
+                      path: childPath,
+                      isDir: slice.isDir,
+                    })
+                  : null;
+                return (
+                  <div
+                    key={`${slice.nodeId ?? "other"}-${idx}`}
+                    className="flex items-center gap-1"
+                    draggable={canStage}
+                    onDragStart={(e) => {
+                      if (!canStage || slice.nodeId === null) return;
+                      e.dataTransfer.setData(
+                        COLLECTOR_DRAG_MIME,
+                        JSON.stringify([
+                          {
+                            scanId,
+                            nodeId: slice.nodeId,
+                            name: slice.label,
+                            path: childPath,
+                            bytes: slice.bytes,
+                            isDir: slice.isDir,
+                          },
+                        ]),
+                      );
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
                   >
-                    <span
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: 2,
-                        background: color,
-                        flexShrink: 0,
-                      }}
-                    />
-                    {slice.isDir ? (
-                      <Folder size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
-                    ) : (
-                      <File size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
-                    )}
-                    {safety && (
-                      <span
-                        className="safety-dot"
-                        data-tier={safety.tier}
-                        title={t(locale, safety.reasonKey)}
-                        aria-label={t(locale, `safety.${safety.tier}`)}
-                      />
-                    )}
-                    <span className="truncate flex-1 text-left">
-                      {slice.nodeId === null ? t(locale, "charts.other") : slice.label}
-                    </span>
-                    <span className="num text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                      {formatBytes(slice.bytes, unit)}
-                    </span>
-                    <span
-                      className="num text-[10.5px] w-[46px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {formatPercent(slice.percent)}
-                    </span>
-                  </button>
-                  {canStage && slice.nodeId !== null && (
                     <button
                       type="button"
-                      data-testid={`chart-stage-${slice.nodeId}`}
-                      className="fluent-btn fluent-btn-icon"
-                      style={{ width: 24, height: 24, flexShrink: 0 }}
-                      title={t(locale, "charts.addToCollector")}
-                      aria-label={t(locale, "charts.addToCollector")}
-                      onClick={() => stageSliceToCollector(slice)}
+                      data-testid={
+                        slice.nodeId !== null ? `chart-legend-${slice.nodeId}` : "chart-legend-other"
+                      }
+                      className="fluent-chart-legend-row flex-1 min-w-0"
+                      data-hovered={isActive}
+                      disabled={!clickable}
+                      onMouseEnter={() => setHoveredSliceIdx(idx)}
+                      onMouseLeave={() => setHoveredSliceIdx(null)}
+                      onClick={() => {
+                        setFocusedSliceIdx(idx);
+                        handleSliceDrill(slice);
+                      }}
                     >
-                      <Layers size={11} />
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 999,
+                          background: color,
+                          flexShrink: 0,
+                        }}
+                      />
+                      {safety && (
+                        <span
+                          className="safety-dot"
+                          data-tier={safety.tier}
+                          title={t(locale, safety.reasonKey)}
+                          aria-label={t(locale, `safety.${safety.tier}`)}
+                        />
+                      )}
+                      <span className="truncate flex-1 text-left">
+                        {slice.nodeId === null ? t(locale, "charts.other") : slice.label}
+                      </span>
+                      <span className="num text-[11px]" style={{ color: "var(--text-primary)" }}>
+                        {formatBytes(slice.bytes, unit)}
+                      </span>
+                      {slice.isDir && (
+                        <ChevronRight size={11} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                      )}
                     </button>
-                  )}
+                    {canStage && slice.nodeId !== null && (
+                      <button
+                        type="button"
+                        data-testid={`chart-stage-${slice.nodeId}`}
+                        className="fluent-btn fluent-btn-icon"
+                        style={{ width: 22, height: 22, flexShrink: 0 }}
+                        title={t(locale, "charts.addToCollector")}
+                        aria-label={t(locale, "charts.addToCollector")}
+                        onClick={() => stageSliceToCollector(slice)}
+                      >
+                        <Layers size={11} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {activeInspectSlice && activeInspectChildren.length > 0 && (
+              <div className="daisy-selected-section">
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-semibold truncate" style={{ color: activeInspectColor }}>
+                    {activeInspectSlice.label}
+                  </span>
+                  <span className="num font-semibold shrink-0">
+                    {formatBytes(activeInspectSlice.bytes, unit)}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+                <div className="flex flex-col gap-1">
+                  {activeInspectChildren.slice(0, 6).map((child) => {
+                    const bytes =
+                      sizeMode === "allocated" ? child.allocatedSize : child.logicalSize;
+                    return (
+                      <div key={child.nodeId} className="flex items-center gap-1.5 text-[11px]">
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: 999,
+                            background: activeInspectColor,
+                            opacity: 0.78,
+                            flexShrink: 0,
+                          }}
+                        />
+                        {child.isDir ? (
+                          <Folder size={11} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                        ) : (
+                          <File size={11} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                        )}
+                        <button
+                          type="button"
+                          className="truncate flex-1 text-left border-0 bg-transparent p-0 text-inherit cursor-pointer hover:underline"
+                          onClick={() => {
+                            if (child.isDir) {
+                              useAppStore.getState().setScope(tabId, child.nodeId, {
+                                parentId: child.parentId,
+                                path: child.path,
+                              });
+                            } else {
+                              useAppStore.getState().setSelection(tabId, [child.nodeId], bytes);
+                            }
+                          }}
+                        >
+                          {child.name}
+                        </button>
+                        <span className="num text-[10.5px]" style={{ color: "var(--text-secondary)" }}>
+                          {formatBytes(bytes, unit)}
+                        </span>
+                        <button
+                          type="button"
+                          className="fluent-btn fluent-btn-icon"
+                          style={{ width: 20, height: 20, flexShrink: 0 }}
+                          title={t(locale, "charts.addToCollector")}
+                          aria-label={t(locale, "charts.addToCollector")}
+                          onClick={() => stageNodeToCollector(child)}
+                        >
+                          <Layers size={10} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {activeInspectSlice && activeInspectSlice.nodeId !== null && activeInspectSlice.nodeId !== rootId && (
+              <div className="daisy-action-footer">
+                <button
+                  type="button"
+                  className="daisy-collect-card"
+                  onClick={() => stageSliceToCollector(activeInspectSlice)}
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="inline-flex items-center justify-center rounded-full shrink-0"
+                      style={{
+                        width: 30,
+                        height: 30,
+                        background: "rgba(139, 92, 246, 0.22)",
+                        color: "#c4b5fd",
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </span>
+                    <span className="text-left min-w-0">
+                      <span className="block num font-bold text-[13px]" style={{ textAlign: "left" }}>
+                        {formatBytes(activeInspectSlice.bytes, unit)}
+                      </span>
+                      <span className="block text-[10.5px] truncate" style={{ color: "var(--text-secondary)" }}>
+                        {t(locale, "collector.add")}
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronRight size={14} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                </button>
+              </div>
+            )}
+          </aside>
         </div>
       )}
     </div>

@@ -178,7 +178,7 @@ function createInitialData() {
     density: "compact" as DensityMode,
     locale: "en" as Locale,
     rightPaneOpen: true,
-    treemapDockOpen: true,
+    treemapDockOpen: false,
     hoveredNodeId: null as number | null,
     isElevated: false,
     filterBarText: "",
