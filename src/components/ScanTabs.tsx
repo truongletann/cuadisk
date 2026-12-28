@@ -1,4 +1,4 @@
-import { Camera, FileSpreadsheet, Folder, HardDrive, Layers, Plus, X } from "lucide-react";
+import { Camera, FileSpreadsheet, Folder, HardDrive, Layers, Plus, Server, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useAppStore } from "../store/appStore";
@@ -52,7 +52,9 @@ export function ScanTabs({ onCloseTab, onNewScan }: ScanTabsProps) {
             }}
           >
             <span className="status-dot" data-state={tab.status} />
-            {tab.mode === "importedCsv" ? (
+            {tab.mode === "ssh" || tab.isSsh ? (
+              <Server size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+            ) : tab.mode === "importedCsv" ? (
               <FileSpreadsheet size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
             ) : tab.isSnapshot ? (
               <Camera size={12} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
@@ -64,7 +66,11 @@ export function ScanTabs({ onCloseTab, onNewScan }: ScanTabsProps) {
               <Folder size={12} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
             )}
             <span className="overflow-hidden text-ellipsis">{tab.label}</span>
-            {tab.mode === "importedCsv" ? (
+            {tab.mode === "ssh" || tab.isSsh ? (
+              <span className="fluent-badge fluent-badge-accent">
+                {t(locale, "ssh.badge")}
+              </span>
+            ) : tab.mode === "importedCsv" ? (
               <span className="fluent-badge fluent-badge-accent">
                 {t(locale, "csv.badge")}
               </span>

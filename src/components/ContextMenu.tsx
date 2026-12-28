@@ -17,6 +17,7 @@ import { t } from "../lib/i18n";
 import {
   deleteNodes,
   openExplorer,
+  openSshTerminal,
   openTerminal,
   rescanBranch,
   showProperties,
@@ -585,12 +586,22 @@ export function useNodeOperations({
     });
   }, []);
 
-  const handleOpenTerminal = useCallback((target: NodeRowDto) => {
-    const dirPath = target.isDir ? target.path : getParentDir(target.path);
-    openTerminal(dirPath).catch((err) => {
-      useAppStore.getState().setToastError(String(err));
-    });
-  }, []);
+  const handleOpenTerminal = useCallback(
+    (target: NodeRowDto) => {
+      const dirPath = target.isDir ? target.path : getParentDir(target.path);
+      const tab = useAppStore.getState().tabs.find((tb) => tb.id === tabId);
+      if (tab && (tab.mode === "ssh" || tab.isSsh) && typeof openSshTerminal === "function") {
+        openSshTerminal(scanId, dirPath).catch((err) => {
+          useAppStore.getState().setToastError(String(err));
+        });
+        return;
+      }
+      openTerminal(dirPath).catch((err) => {
+        useAppStore.getState().setToastError(String(err));
+      });
+    },
+    [scanId, tabId],
+  );
 
   const handleCopyPath = useCallback((targets: NodeRowDto[]) => {
     const text = targets.map((item) => item.path).join("\r\n");

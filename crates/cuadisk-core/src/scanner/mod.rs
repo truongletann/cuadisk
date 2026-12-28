@@ -9,6 +9,7 @@ use crate::{CoreResult, ScanStore};
 
 pub mod mft_parser;
 pub mod mft_reader;
+pub mod ssh;
 pub mod win32_walker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

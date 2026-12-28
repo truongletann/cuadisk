@@ -95,6 +95,8 @@ export function formatScanMode(mode: ScanMode | null | undefined): string {
       return "Combined";
     case "importedCsv":
       return "CSV";
+    case "ssh":
+      return "SSH Remote";
     default:
       return "—";
   }
@@ -104,7 +106,11 @@ export function buildTabLabel(targets: string[], rootPath?: string): string {
   if (targets.length > 1) {
     return "[Combined]";
   }
-  const raw = (targets[0] ?? rootPath ?? "").trim().replace(/\//g, "\\");
+  const orig = (targets[0] ?? rootPath ?? "").trim();
+  if (orig.startsWith("ssh://")) {
+    return orig.slice(6);
+  }
+  const raw = orig.replace(/\//g, "\\");
   if (!raw) {
     return "Scan";
   }

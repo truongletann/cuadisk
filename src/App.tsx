@@ -7,6 +7,7 @@ import {
   HardDrive,
   HardDriveDownload,
   Layers,
+  Server,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -19,6 +20,7 @@ import { RightWorkspace } from "./components/RightWorkspace";
 import { ScanTabs } from "./components/ScanTabs";
 import { ScopeBar } from "./components/ScopeBar";
 import { SettingsModal } from "./components/SettingsModal";
+import { SshConnectModal } from "./components/SshConnectModal";
 import { StagingCollector } from "./components/StagingCollector";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
@@ -46,10 +48,11 @@ import {
   rescanBranch,
   setTreeFilter,
   startScan,
+  startSshScan,
   syncAutoBaseline,
 } from "./lib/ipc";
 import { getActiveTab, useAppStore } from "./store/appStore";
-import type { FilterSpec } from "./types/api";
+import type { FilterSpec, SshTargetConfig } from "./types/api";
 
 const MIN_LEFT_PANE_PX = 220;
 const MAX_LEFT_PANE_PX = 760;
@@ -90,6 +93,7 @@ export default function App() {
 
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sshModalOpen, setSshModalOpen] = useState(false);
   const [leftPaneWidth, setLeftPaneWidth] = useState(DEFAULT_LEFT_PANE_PX);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -241,6 +245,23 @@ export default function App() {
     },
     [selectedTargets],
   );
+
+  const handleSshScan = useCallback(async (config: SshTargetConfig) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const scanId = await startSshScan(config);
+      const dest = config.user ? `${config.user}@${config.host}` : config.host;
+      const cleanPath = config.remotePath.trim() || "/";
+      useAppStore.getState().openScanTab({
+        scanId,
+        targets: [`ssh://${dest}:${cleanPath}`],
+        isSsh: true,
+        sshReadOnly: config.readOnly,
+      });
+    } catch (err) {
+      useAppStore.getState().setToastError(String(err));
+    }
+  }, []);
 
   const handleStop = useCallback(async (scanId: string) => {
     if (!isTauriRuntime()) return;
@@ -438,6 +459,7 @@ export default function App() {
         onRelaunchAdmin={() => void handleRelaunchAdmin()}
         onApplyFilter={(scanId, spec) => void handleApplyFilter(scanId, spec)}
         onClearFilter={(scanId) => void handleClearFilter(scanId)}
+        onSshClick={() => setSshModalOpen(true)}
         onSettingsClick={() => setSettingsOpen(true)}
         dropdownOpenSignal={dropdownOpenSignal}
         filterInputRef={filterInputRef}
@@ -585,6 +607,14 @@ export default function App() {
                   >
                     <FolderOpen size={13} />
                     {t(locale, "action.browseFolder")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fluent-btn w-full"
+                    onClick={() => setSshModalOpen(true)}
+                  >
+                    <Server size={13} style={{ color: "var(--accent-text)" }} />
+                    {t(locale, "ssh.modalTitle")}
                   </button>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
@@ -1129,6 +1159,12 @@ export default function App() {
       <StatusBar onClearFilter={(scanId) => void handleClearFilter(scanId)} />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <SshConnectModal
+        open={sshModalOpen}
+        onClose={() => setSshModalOpen(false)}
+        onConnect={handleSshScan}
+      />
     </div>
   );
 }

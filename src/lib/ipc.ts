@@ -37,6 +37,8 @@ import type {
   SnapshotMeta,
   SortColumn,
   SortDir,
+  SshConfigHost,
+  SshTargetConfig,
   StructureMode,
   TreemapRectDto,
 } from "../types/api";
@@ -97,6 +99,22 @@ export function pickOpenFile(
 
 export function getDrives(): Promise<DriveInfo[]> {
   return invoke<DriveInfo[]>("get_drives");
+}
+
+export function listSshHosts(): Promise<SshConfigHost[]> {
+  return invoke<SshConfigHost[]>("list_ssh_hosts");
+}
+
+export function startSshScan(config: SshTargetConfig): Promise<string> {
+  return invoke<string>("start_ssh_scan", { config });
+}
+
+export function setSshReadOnly(scanId: string, readOnly: boolean): Promise<boolean> {
+  return invoke<boolean>("set_ssh_read_only", { scanId, readOnly });
+}
+
+export function openSshTerminal(scanId: string, remotePath: string): Promise<void> {
+  return invoke<void>("open_ssh_terminal_cmd", { scanId, remotePath });
 }
 
 export function startScan(

@@ -123,6 +123,23 @@ const CAUTION_EXTENSIONS = new Set([
 
 const SAFE_EXTENSIONS = new Set(["tmp", "temp", "log", "dmp", "chk", "crdownload"]);
 
+const LINUX_SYSTEM_ROOTS = new Set([
+  "etc",
+  "usr",
+  "bin",
+  "sbin",
+  "lib",
+  "lib32",
+  "lib64",
+  "boot",
+  "proc",
+  "sys",
+  "dev",
+  "run",
+]);
+
+const LINUX_CAUTION_ROOTS = new Set(["home", "opt", "srv", "mnt"]);
+
 export function normalizeWinPathKey(path: string): string {
   return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }
@@ -213,8 +230,8 @@ export function assessPathSafety(input: {
   extension?: string;
 }): SafetyAssessment | null {
   const nameLower = input.name.trim().toLowerCase();
-  const normPath = normalizeWinPath(input.path || input.name);
-  const segments = getSegments(normPath);
+  const trimmedPath = (input.path || input.name).trim();
+  const isPosixPath = trimmedPath.startsWith("/");
   const flags = input.flags ?? 0;
 
   // 0. Cloud-only / OneDrive Files On-Demand must be surfaced explicitly before generic rules
@@ -225,6 +242,96 @@ export function assessPathSafety(input: {
       consequenceKey: "safety.consequence.cloud",
     };
   }
+
+  // 0b. Linux / POSIX remote paths (SSH sessions)
+  if (isPosixPath) {
+    const posixNorm = trimmedPath.replace(/\/+$/, "").toLowerCase() || "/";
+    const posixSegs = posixNorm.split("/").filter(Boolean);
+    const topSeg = posixSegs[0] ?? "";
+
+    // Safe Linux caches & temp first
+    if (
+      posixNorm === "/tmp" ||
+      posixNorm.startsWith("/tmp/") ||
+      posixNorm.startsWith("/var/cache/apt") ||
+      posixNorm.startsWith("/var/cache/dnf") ||
+      posixNorm.startsWith("/var/log/journal") ||
+      (input.isDir && (SAFE_DIR_NAMES.has(nameLower) || nameLower === ".cache"))
+    ) {
+      const isDevDeps =
+        nameLower === "node_modules" ||
+        nameLower === ".venv" ||
+        nameLower === "venv" ||
+        nameLower === ".next" ||
+        nameLower === ".nuxt" ||
+        nameLower === ".turbo";
+      return {
+        tier: "safe",
+        reasonKey: isDevDeps ? "safety.reason.devOrCache" : "safety.reason.cacheTemp",
+        consequenceKey: isDevDeps ? "safety.consequence.devDeps" : "safety.consequence.cacheTemp",
+      };
+    }
+
+    // Protected Linux OS & database dirs
+    if (
+      LINUX_SYSTEM_ROOTS.has(topSeg) ||
+      posixNorm === "/var/lib/mysql" ||
+      posixNorm.startsWith("/var/lib/mysql/") ||
+      posixNorm === "/var/lib/postgresql" ||
+      posixNorm.startsWith("/var/lib/postgresql/")
+    ) {
+      return {
+        tier: "system",
+        reasonKey: "safety.reason.system",
+        consequenceKey: "safety.consequence.linuxSystem",
+      };
+    }
+
+    // Safe compressed/rotated logs & temp files
+    if (!input.isDir && (nameLower.endsWith(".log.gz") || nameLower.endsWith(".old") || nameLower.endsWith(".tmp"))) {
+      return {
+        tier: "safe",
+        reasonKey: "safety.reason.tempFile",
+        consequenceKey: "safety.consequence.cacheTemp",
+      };
+    }
+
+    // Caution Linux directories & backups/archives
+    if (
+      posixNorm === "/var/lib/docker" ||
+      posixNorm.startsWith("/var/lib/docker/") ||
+      posixNorm === "/var/www" ||
+      (input.isDir && (LINUX_CAUTION_ROOTS.has(topSeg) && posixSegs.length === 1 || CAUTION_DIR_NAMES.has(nameLower)))
+    ) {
+      return {
+        tier: "caution",
+        reasonKey: "safety.reason.review",
+        consequenceKey:
+          nameLower === "target"
+            ? "safety.consequence.rustTarget"
+            : "safety.consequence.general",
+      };
+    }
+
+    const posixExt = (
+      input.extension ??
+      (!input.isDir && nameLower.includes(".") ? nameLower.split(".").pop() ?? "" : "")
+    )
+      .replace(/^\./, "")
+      .toLowerCase();
+    if (!input.isDir && (CAUTION_EXTENSIONS.has(posixExt) || posixExt === "sql" || posixExt === "dump")) {
+      return {
+        tier: "caution",
+        reasonKey: "safety.reason.archiveOrInstaller",
+        consequenceKey: "safety.consequence.archive",
+      };
+    }
+
+    return null;
+  }
+
+  const normPath = normalizeWinPath(trimmedPath);
+  const segments = getSegments(normPath);
 
   // 1. Safe explicit OS caches before general system check (e.g., Windows\Temp, SoftwareDistribution\Download, $Recycle.Bin)
   if (

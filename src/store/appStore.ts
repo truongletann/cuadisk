@@ -45,6 +45,8 @@ export interface ScanTabState {
   elapsedMs: number;
   dataVersion: number;
   isSnapshot: boolean;
+  isSsh: boolean;
+  sshReadOnly: boolean;
   snapshotMeta: SnapshotMeta | null;
   compareResult: SnapshotCompareResult | null;
   baselineStatus: "savedFirst" | "compared" | null;
@@ -108,7 +110,13 @@ export interface AppStoreState {
   setSettings: (settings: AppSettings) => void;
   setSettingsState: (response: AppSettingsResponse) => void;
 
-  openScanTab: (payload: { scanId: string; targets: string[] }) => string;
+  openScanTab: (payload: {
+    scanId: string;
+    targets: string[];
+    isSsh?: boolean;
+    sshReadOnly?: boolean;
+  }) => string;
+  setTabSshReadOnly: (tabId: string, readOnly: boolean) => void;
   markTabScanning: (scanId: string) => void;
   updateScanProgress: (event: ScanProgressEvent) => void;
   completeScan: (summary: ScanSummaryDto) => void;
@@ -296,7 +304,7 @@ function createActions(): Omit<
         };
       }),
 
-    openScanTab: ({ scanId, targets }) => {
+    openScanTab: ({ scanId, targets, isSsh = false, sshReadOnly = true }) => {
       const cleaned = targets.map((t) => t.trim()).filter(Boolean);
       const pending = pendingScanEvents.get(scanId);
       pendingScanEvents.delete(scanId);
@@ -307,7 +315,7 @@ function createActions(): Omit<
         label: buildTabLabel(cleaned),
         targets: cleaned,
         rootPath: cleaned.length > 1 ? "[Combined]" : (cleaned[0] ?? ""),
-        mode: cleaned.length > 1 ? "combined" : null,
+        mode: isSsh ? "ssh" : cleaned.length > 1 ? "combined" : null,
         status: "scanning",
         errorMessage: null,
         progress: null,
@@ -323,6 +331,8 @@ function createActions(): Omit<
         elapsedMs: 0,
         dataVersion: 0,
         isSnapshot: false,
+        isSsh,
+        sshReadOnly,
         snapshotMeta: null,
         compareResult: null,
         baselineStatus: null,
@@ -629,6 +639,8 @@ function createActions(): Omit<
         elapsedMs: summary.elapsedMs,
         dataVersion: 0,
         isSnapshot: true,
+        isSsh: false,
+        sshReadOnly: true,
         snapshotMeta: meta,
         compareResult: null,
         baselineStatus: null,
@@ -664,6 +676,8 @@ function createActions(): Omit<
         elapsedMs: summary.elapsedMs,
         dataVersion: 0,
         isSnapshot: true,
+        isSsh: false,
+        sshReadOnly: true,
         snapshotMeta: null,
         compareResult: null,
         baselineStatus: null,
@@ -690,6 +704,13 @@ function createActions(): Omit<
         ),
       })),
 
+    setTabSshReadOnly: (tabId, sshReadOnly) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, sshReadOnly } : tab,
+        ),
+      })),
+
     clearCompareResult: (tabId) =>
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
@@ -709,13 +730,16 @@ function createActions(): Omit<
     stageItems: (items) => {
       let added = 0;
       const normKey = (p: string) => p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-      const isDriveRoot = (p: string) => /^[a-zA-Z]:\\?$/.test(p.trim());
+      const isRootPath = (p: string) => {
+        const trimmed = p.trim();
+        return /^[a-zA-Z]:\\?$/.test(trimmed) || trimmed === "/";
+      };
 
       updateState((prev) => {
         const existingKeys = new Set(prev.stagedItems.map((it) => normKey(it.path)));
         const next = [...prev.stagedItems];
         for (const item of items) {
-          if (!item.path || isDriveRoot(item.path)) {
+          if (!item.path || isRootPath(item.path)) {
             continue;
           }
           const key = normKey(item.path);

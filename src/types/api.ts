@@ -1,4 +1,4 @@
-export type ScanMode = "ntfsMft" | "win32" | "combined" | "importedCsv";
+export type ScanMode = "ntfsMft" | "win32" | "combined" | "importedCsv" | "ssh";
 export type SizeMode = "logical" | "allocated";
 export type UnitMode = "auto" | "gb" | "mb" | "kb";
 export type ThemeMode = "dark" | "light";
@@ -108,6 +108,24 @@ export interface AutoBaselineResult {
   status: "savedFirst" | "compared" | "skipped";
   compareResult: SnapshotCompareResult | null;
   baselineSavedAtSecs: number;
+}
+
+export interface SshConfigHost {
+  alias: string;
+  hostName: string | null;
+  user: string | null;
+  port: number | null;
+  identityFile: string | null;
+}
+
+export interface SshTargetConfig {
+  host: string;
+  user?: string | null;
+  port?: number | null;
+  identityFile?: string | null;
+  remotePath: string;
+  oneFileSystem: boolean;
+  readOnly: boolean;
 }
 
 export interface FilterSpec {

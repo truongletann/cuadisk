@@ -50,6 +50,11 @@ pub use scanner::{
     scan_targets, strip_extended_prefix, to_extended_path, ScanCancelToken, ScanOptions,
     ScanProgress, TopChildPreview,
 };
+pub use scanner::ssh::{
+    delete_ssh_paths, inspect_ssh_bloat, is_protected_linux_path, list_ssh_config_hosts,
+    open_ssh_terminal, parse_ssh_config, scan_ssh_target, validate_ssh_config, SshConfigHost,
+    SshTargetConfig,
+};
 pub use settings::{
     is_portable_mode, load_settings, resolve_settings_path, save_settings, AppSettings,
     PORTABLE_MARKER_FILE, SETTINGS_FILE_NAME,

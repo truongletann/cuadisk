@@ -7,23 +7,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cuadisk_core::{
     bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
     compare_stores, compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
-    deduplicate_hardlink_detailed, delete_paths, export_scan,
+    deduplicate_hardlink_detailed, delete_paths, delete_ssh_paths, export_scan,
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    import_wiztree_csv, inspect_bloat_from_cache, inspect_windows_bloat,
-    is_explorer_context_menu_enabled, is_portable_mode, list_drives, load_settings, load_snapshot,
-    measure_off_store_global_caches, open_in_explorer, open_terminal_at, prepare_snapshot,
-    resolve_settings_path, save_settings, scan_owners_from_candidates, scan_targets,
-    search_nodes_with_preset, set_explorer_context_menu as core_set_explorer_context_menu,
-    show_properties_dialog, smart_select, snapshot_bloat_from_store,
-    snapshot_dev_sweeper_from_store, strip_extended_prefix, write_prepared_snapshot, AgeBucketDto, AppSettings,
+    import_wiztree_csv, inspect_bloat_from_cache, inspect_ssh_bloat, inspect_windows_bloat,
+    is_explorer_context_menu_enabled, is_portable_mode, list_drives, list_ssh_config_hosts,
+    load_settings, load_snapshot, measure_off_store_global_caches, open_in_explorer,
+    open_ssh_terminal, open_terminal_at, prepare_snapshot, resolve_settings_path, save_settings,
+    scan_owners_from_candidates, scan_ssh_target, scan_targets, search_nodes_with_preset,
+    set_explorer_context_menu as core_set_explorer_context_menu, show_properties_dialog,
+    smart_select, snapshot_bloat_from_store, snapshot_dev_sweeper_from_store,
+    strip_extended_prefix, validate_ssh_config, write_prepared_snapshot, AgeBucketDto, AppSettings,
     BatchOpReport, BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField,
     DeleteMode, DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto,
     FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult,
     ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode,
-    SmartSelectRule, SnapshotMeta, SortColumn, SortDir, StructureMode, TopChildPreview,
-    TreemapRectDto,
+    SmartSelectRule, SnapshotMeta, SortColumn, SortDir, SshConfigHost, SshTargetConfig,
+    StructureMode, TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -36,6 +37,7 @@ pub struct ScanEntry {
     pub exclude_patterns: Vec<String>,
     pub elapsed_ms: AtomicU64,
     pub is_snapshot: bool,
+    pub ssh_config: Option<RwLock<SshTargetConfig>>,
 }
 
 pub struct AppState {
@@ -1281,6 +1283,7 @@ pub fn start_scan(
                     exclude_patterns,
                     elapsed_ms: AtomicU64::new(elapsed_ms),
                     is_snapshot: false,
+            ssh_config: None,
                 });
                 if !cancel.is_cancelled()
                     && app_state.finish_scan_if_open(&worker_scan_id, &cancel, entry)
@@ -1306,6 +1309,127 @@ pub fn start_scan(
     });
 
     Ok(scan_id)
+}
+
+#[tauri::command]
+pub async fn list_ssh_hosts() -> CoreResult<Vec<SshConfigHost>> {
+    tauri::async_runtime::spawn_blocking(list_ssh_config_hosts)
+        .await
+        .map_err(|e| CoreError::Other(format!("SSH config listing failed: {e}")))
+}
+
+#[tauri::command]
+pub fn start_ssh_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: SshTargetConfig,
+) -> CoreResult<String> {
+    let validated = validate_ssh_config(&config)?;
+    let display_target = validated.display_target();
+    let targets = vec![display_target];
+
+    let scan_id = state.alloc_scan_id();
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_scan(scan_id.clone(), Arc::clone(&cancel));
+
+    let worker_scan_id = scan_id.clone();
+    let worker_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+
+        let started = Instant::now();
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        let progress_app = worker_app.clone();
+        let progress_scan_id = worker_scan_id.clone();
+
+        let result = scan_ssh_target(&validated, &cancel, |p: ScanProgress| {
+            let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            if last.elapsed() >= PROGRESS_THROTTLE {
+                *last = Instant::now();
+                let _ = progress_app.emit(
+                    "scan:progress",
+                    ScanProgressEvent {
+                        scan_id: progress_scan_id.clone(),
+                        mode: p.mode,
+                        files_scanned: p.files_scanned,
+                        folders_scanned: p.folders_scanned,
+                        bytes_scanned: p.bytes_scanned,
+                        elapsed_ms: p.elapsed_ms,
+                        access_denied_count: p.access_denied_count,
+                        top_children: p.top_children,
+                    },
+                );
+            }
+        });
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let app_state = worker_app.state::<AppState>();
+
+        match result {
+            Ok(store) => {
+                let summary =
+                    build_scan_summary(&worker_scan_id, &store, &targets, elapsed_ms, false);
+                let entry = Arc::new(ScanEntry {
+                    store: Arc::new(RwLock::new(store)),
+                    targets,
+                    exclude_patterns: Vec::new(),
+                    elapsed_ms: AtomicU64::new(elapsed_ms),
+                    is_snapshot: false,
+                    ssh_config: Some(RwLock::new(validated)),
+                });
+                if !cancel.is_cancelled()
+                    && app_state.finish_scan_if_open(&worker_scan_id, &cancel, entry)
+                {
+                    let _ = worker_app.emit("scan:complete", summary);
+                } else {
+                    app_state.clear_active_scan_if_same(&worker_scan_id, &cancel);
+                }
+            }
+            Err(err) => {
+                app_state.clear_active_scan_if_same(&worker_scan_id, &cancel);
+                let cancelled = matches!(err, CoreError::Cancelled);
+                let _ = worker_app.emit(
+                    "scan:error",
+                    ScanErrorEvent {
+                        scan_id: worker_scan_id,
+                        cancelled,
+                        message: err.to_string(),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(scan_id)
+}
+
+#[tauri::command]
+pub fn set_ssh_read_only(
+    state: State<'_, AppState>,
+    scan_id: String,
+    read_only: bool,
+) -> CoreResult<bool> {
+    let entry = state.get_scan(&scan_id)?;
+    let Some(ref ssh_lock) = entry.ssh_config else {
+        return Err(CoreError::InvalidInput("scan tab is not an SSH session".into()));
+    };
+    let mut cfg = write_unpoison(ssh_lock);
+    cfg.read_only = read_only;
+    Ok(cfg.read_only)
+}
+
+#[tauri::command]
+pub fn open_ssh_terminal_cmd(
+    state: State<'_, AppState>,
+    scan_id: String,
+    remote_path: String,
+) -> CoreResult<()> {
+    let entry = state.get_scan(&scan_id)?;
+    let Some(ref ssh_lock) = entry.ssh_config else {
+        return Err(CoreError::InvalidInput("scan tab is not an SSH session".into()));
+    };
+    let cfg = read_unpoison(ssh_lock).clone();
+    open_ssh_terminal(&cfg, &remote_path)
 }
 
 #[tauri::command]
@@ -1741,7 +1865,26 @@ pub async fn delete_nodes(
     let worker_scan_id = scan_id.clone();
     let worker_op_id = op_id.clone();
 
+    let ssh_cfg_snapshot = entry
+        .ssh_config
+        .as_ref()
+        .map(|lock| read_unpoison(lock).clone());
+    if let Some(ref ssh_cfg) = ssh_cfg_snapshot {
+        if ssh_cfg.read_only {
+            return Err(CoreError::InvalidInput(
+                "SSH tab is in read-only mode. Unlock Remote Delete in ScopeBar first.".into(),
+            ));
+        }
+    }
+
     let report = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(ssh_cfg) = ssh_cfg_snapshot {
+            return delete_ssh_paths(&ssh_cfg, &paths_for_worker).unwrap_or_else(|err| {
+                let mut r = BatchOpReport::default();
+                r.errors.push((ssh_cfg.display_target(), err.to_string()));
+                r
+            });
+        }
         let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
         delete_paths(
             &paths_for_worker,
@@ -2512,6 +2655,7 @@ pub async fn open_snapshot_tab(
         exclude_patterns: Vec::new(),
         elapsed_ms: AtomicU64::new(0),
         is_snapshot: true,
+            ssh_config: None,
     });
     write_unpoison(&state.scans).insert(scan_id, entry);
     Ok(OpenSnapshotTabResult { meta, summary })
@@ -2696,6 +2840,7 @@ pub async fn import_csv_scan(
         exclude_patterns: Vec::new(),
         elapsed_ms: AtomicU64::new(0),
         is_snapshot: true,
+            ssh_config: None,
     });
     write_unpoison(&state.scans).insert(scan_id, entry);
     Ok(summary)
@@ -2791,6 +2936,10 @@ pub async fn get_windows_bloat(
 
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(entry) = entry {
+            if let Some(ref ssh_lock) = entry.ssh_config {
+                let cfg = read_unpoison(ssh_lock).clone();
+                return inspect_ssh_bloat(&cfg);
+            }
             let cache = {
                 let store = read_unpoison(&entry.store);
                 snapshot_bloat_from_store(&store)
@@ -2856,6 +3005,7 @@ mod tests {
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(42),
             is_snapshot: false,
+            ssh_config: None,
         });
         assert!(state.finish_scan_if_open(&id, &token, entry));
 
@@ -2888,6 +3038,7 @@ mod tests {
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(10),
             is_snapshot: false,
+            ssh_config: None,
         });
         assert!(!state.finish_scan_if_open(&id2, &token2, late_entry));
         assert!(state.get_scan(&id2).is_err());
@@ -3344,6 +3495,7 @@ mod tests {
             exclude_patterns: Vec::new(),
             elapsed_ms: AtomicU64::new(0),
             is_snapshot: true,
+            ssh_config: None,
         });
         write_unpoison(&state.scans).insert(scan_id.clone(), entry);
         assert!(state.get_scan(&scan_id).unwrap().is_snapshot);

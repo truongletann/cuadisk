@@ -137,4 +137,54 @@ describe("Smart Safety Insights (assessPathSafety)", () => {
     expect(analysis.hasCloudItems).toBe(true);
     expect(analysis.cloudCount).toBe(1);
   });
+
+  it("classifies Linux POSIX remote SSH paths into system, safe, and caution tiers", () => {
+    expect(
+      assessPathSafety({
+        name: "nginx",
+        path: "/etc/nginx",
+        isDir: true,
+      })?.tier,
+    ).toBe("system");
+
+    expect(
+      assessPathSafety({
+        name: "postgresql",
+        path: "/var/lib/postgresql",
+        isDir: true,
+      })?.tier,
+    ).toBe("system");
+
+    expect(
+      assessPathSafety({
+        name: "archives",
+        path: "/var/cache/apt/archives",
+        isDir: true,
+      })?.tier,
+    ).toBe("safe");
+
+    expect(
+      assessPathSafety({
+        name: "node_modules",
+        path: "/var/www/app/node_modules",
+        isDir: true,
+      })?.tier,
+    ).toBe("safe");
+
+    expect(
+      assessPathSafety({
+        name: "docker",
+        path: "/var/lib/docker",
+        isDir: true,
+      })?.tier,
+    ).toBe("caution");
+
+    expect(
+      assessPathSafety({
+        name: "dump.sql",
+        path: "/home/deploy/dump.sql",
+        isDir: false,
+      })?.tier,
+    ).toBe("caution");
+  });
 });

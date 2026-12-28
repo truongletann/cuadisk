@@ -23,9 +23,9 @@ export interface WindowsBloatTabProps {
 export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
-  const dataVersion = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.dataVersion ?? 0,
-  );
+  const tab = useAppStore((s) => s.tabs.find((item) => item.id === tabId) ?? null);
+  const dataVersion = tab?.dataVersion ?? 0;
+  const isSshTab = Boolean(tab && (tab.mode === "ssh" || tab.isSsh));
 
   const [items, setItems] = useState<BloatItemDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -111,7 +111,7 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
       <div className="fluent-pane-bar" style={{ background: "var(--bg-toolbar)" }}>
         <span className="fluent-badge fluent-badge-accent shrink-0">
           <ShieldCheck size={11} />
-          {t(locale, "bloat.readonlyBadge")}
+          {isSshTab ? t(locale, "bloat.linuxTitle") : t(locale, "bloat.readonlyBadge")}
         </span>
 
         <span

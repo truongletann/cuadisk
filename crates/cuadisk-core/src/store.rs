@@ -13,6 +13,7 @@ pub enum ScanMode {
     Win32,
     Combined,
     ImportedCsv,
+    Ssh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -440,11 +441,16 @@ impl ScanStore {
         } else {
             (self.root_path.trim_end_matches(['\\', '/']), parts.as_slice())
         };
+        let sep = if self.scan_mode == ScanMode::Ssh {
+            '/'
+        } else {
+            '\\'
+        };
         let total_len = base.len() + rest.iter().map(|p| 1 + p.len()).sum::<usize>();
         let mut out = String::with_capacity(total_len);
         out.push_str(base);
         for part in rest {
-            out.push('\\');
+            out.push(sep);
             out.push_str(part);
         }
         out

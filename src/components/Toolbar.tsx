@@ -18,6 +18,7 @@ import {
   Play,
   RotateCw,
   Save,
+  Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -60,6 +61,7 @@ export interface ToolbarProps {
   onClearFilter?: (scanId: string) => void;
   onExportClick?: () => void;
   onSnapshotClick?: () => void;
+  onSshClick?: () => void;
   onSettingsClick?: () => void;
   dropdownOpenSignal?: number;
   filterInputRef?: RefObject<HTMLInputElement | null>;
@@ -81,6 +83,7 @@ export function Toolbar({
   onClearFilter,
   onExportClick,
   onSnapshotClick,
+  onSshClick,
   onSettingsClick,
   dropdownOpenSignal = 0,
   filterInputRef,
@@ -685,6 +688,18 @@ export function Toolbar({
       >
         <FolderOpen size={13} />
       </button>
+
+      {onSshClick && (
+        <button
+          type="button"
+          className="fluent-btn fluent-btn-icon"
+          title={t(locale, "ssh.modalTitle")}
+          aria-label={t(locale, "ssh.modalTitle")}
+          onClick={onSshClick}
+        >
+          <Server size={13} style={{ color: "var(--accent-text)" }} />
+        </button>
+      )}
 
       <button
         type="button"
