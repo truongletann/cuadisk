@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -1001,6 +1001,44 @@ pub fn search_nodes(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn get_nodes_by_ids(
+    store: &ScanStore,
+    scope: NodeId,
+    node_ids: &[NodeId],
+    sort: SortColumn,
+    dir: SortDir,
+    size_mode: SizeMode,
+    offset: usize,
+    limit: usize,
+) -> PageResult<NodeRowDto> {
+    if !is_valid_scope(store, scope) {
+        return empty_page(offset, limit);
+    }
+    let (sl, sa, _) = store.effective_sizes(scope);
+    let scope_size = pick_size(size_mode, sl, sa);
+    let mut seen = HashSet::with_capacity(node_ids.len());
+    let mut entries = Vec::with_capacity(node_ids.len());
+
+    for &id in node_ids {
+        if id.is_none() || id.index() >= store.len() || !seen.insert(id) {
+            continue;
+        }
+        if !store.is_node_visible(id) || store.node(id).is_tombstoned() {
+            continue;
+        }
+        let (logical, allocated, files) = store.effective_sizes(id);
+        entries.push(SortEntry {
+            id,
+            logical,
+            allocated,
+            files,
+        });
+    }
+
+    sort_and_paginate(store, entries, scope_size, sort, dir, size_mode, offset, limit)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn search_nodes_with_preset(
     store: &ScanStore,
     scope: NodeId,
@@ -1779,5 +1817,31 @@ mod tests {
         .unwrap();
         assert!(rect_json.contains("\"nodeId\""));
         assert!(rect_json.contains("\"extensionGroup\""));
+    }
+
+    #[test]
+    fn get_nodes_by_ids_dedupes_skips_tombstoned_and_sorts() {
+        let mut store = ScanStore::new("D:\\Data", crate::store::ScanMode::Win32);
+        let root = store.root_id();
+        let a = store.add_node(root, "a.bin", NodeFlags::empty(), 100, 128, 10, 10, 10, 1);
+        let b = store.add_node(root, "b.bin", NodeFlags::empty(), 500, 512, 20, 20, 20, 2);
+        let c = store.add_node(root, "c.bin", NodeFlags::empty(), 300, 384, 30, 30, 30, 3);
+        store.finalize_aggregation();
+        store.tombstone_subtree(c);
+
+        let page = get_nodes_by_ids(
+            &store,
+            root,
+            &[a, b, a, c, NodeId(9999)],
+            SortColumn::Size,
+            SortDir::Desc,
+            SizeMode::Logical,
+            0,
+            10,
+        );
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].name, "b.bin");
+        assert_eq!(page.items[1].name, "a.bin");
     }
 }

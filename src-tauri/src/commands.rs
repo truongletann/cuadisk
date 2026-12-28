@@ -4,16 +4,17 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
-    bulk_transfer, bulk_zip, collect_duplicate_candidates, compute_charts as core_compute_charts,
-    compute_treemap as core_compute_treemap, deduplicate_hardlink_detailed, delete_paths,
-    find_dev_artifacts, find_duplicates_from_candidates,
-    get_age_distribution as core_get_age_distribution,
+    bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
+    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
+    deduplicate_hardlink_detailed, delete_paths, find_dev_artifacts,
+    find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
-    get_tree_children as core_get_tree_children, list_drives, open_in_explorer, open_terminal_at,
-    scan_targets, search_nodes_with_preset, show_properties_dialog, smart_select, AgeBucketDto,
-    BatchOpReport, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode,
-    DevArtifactDto, DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId,
-    NodeRowDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore,
+    get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
+    list_drives, open_in_explorer, open_terminal_at, scan_owners_from_candidates, scan_targets,
+    search_nodes_with_preset, show_properties_dialog, smart_select, AgeBucketDto, BatchOpReport,
+    ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
+    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto,
+    OwnerBucketDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore,
     SearchPreset, SizeMode, SmartSelectRule, SortColumn, SortDir, StructureMode, TopChildPreview,
     TreemapRectDto,
 };
@@ -36,6 +37,7 @@ pub struct AppState {
     scans: RwLock<HashMap<String, Arc<ScanEntry>>>,
     active_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
     active_dup_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
+    active_owner_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
 }
 
 impl AppState {
@@ -135,6 +137,31 @@ impl AppState {
         }
     }
 
+    fn register_active_owner_scan(&self, scan_id: String, token: Arc<ScanCancelToken>) {
+        if let Some(prev) = write_unpoison(&self.active_owner_scans).insert(scan_id, token) {
+            prev.cancel();
+        }
+    }
+
+    fn clear_active_owner_scan_if_same(&self, scan_id: &str, token: &Arc<ScanCancelToken>) {
+        let mut active = write_unpoison(&self.active_owner_scans);
+        let matches = active
+            .get(scan_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, token));
+        if matches {
+            active.remove(scan_id);
+        }
+    }
+
+    fn cancel_owner_scan_token(&self, scan_id: &str) -> bool {
+        if let Some(token) = read_unpoison(&self.active_owner_scans).get(scan_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close_scan_entry(&self, scan_id: &str) -> bool {
         let cancelled = if let Some(token) = write_unpoison(&self.active_scans).remove(scan_id) {
             token.cancel();
@@ -149,8 +176,15 @@ impl AppState {
             } else {
                 false
             };
+        let owner_cancelled =
+            if let Some(token) = write_unpoison(&self.active_owner_scans).remove(scan_id) {
+                token.cancel();
+                true
+            } else {
+                false
+            };
         let removed = write_unpoison(&self.scans).remove(scan_id).is_some();
-        cancelled || dup_cancelled || removed
+        cancelled || dup_cancelled || owner_cancelled || removed
     }
 }
 
@@ -185,6 +219,19 @@ impl Drop for ActiveDupScanGuard<'_> {
     fn drop(&mut self) {
         self.state
             .clear_active_dup_scan_if_same(&self.scan_id, &self.token);
+    }
+}
+
+struct ActiveOwnerScanGuard<'a> {
+    state: &'a AppState,
+    scan_id: String,
+    token: Arc<ScanCancelToken>,
+}
+
+impl Drop for ActiveOwnerScanGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .clear_active_owner_scan_if_same(&self.scan_id, &self.token);
     }
 }
 
@@ -306,6 +353,14 @@ pub struct DuplicateGroupDto {
 pub struct DuplicateProgressEvent {
     pub scan_id: String,
     pub stage: u8,
+    pub processed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerProgressEvent {
+    pub scan_id: String,
     pub processed: usize,
     pub total: usize,
 }
@@ -1682,6 +1737,93 @@ pub fn cancel_duplicate_scan(state: State<'_, AppState>, scan_id: String) -> boo
 }
 
 #[tauri::command]
+pub async fn start_owner_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    size_mode: Option<SizeMode>,
+) -> CoreResult<Vec<OwnerBucketDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_owner_scan(scan_id.clone(), Arc::clone(&cancel));
+    let _guard = ActiveOwnerScanGuard {
+        state: &state,
+        scan_id: scan_id.clone(),
+        token: Arc::clone(&cancel),
+    };
+
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+    let worker_cancel = Arc::clone(&cancel);
+    let active_size_mode = size_mode.unwrap_or_default();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let candidates = {
+            let store = read_unpoison(&entry.store);
+            let _ = validate_scope(&store, scope_node_id)?;
+            collect_owner_candidates(&store, NodeId(scope_node_id))
+        };
+
+        let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
+        scan_owners_from_candidates(candidates, active_size_mode, &worker_cancel, |progress| {
+            let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            let is_edge = progress.processed <= 1 || progress.processed >= progress.total;
+            if is_edge || last.elapsed() >= PROGRESS_THROTTLE {
+                *last = Instant::now();
+                let _ = worker_app.emit(
+                    "owner:progress",
+                    OwnerProgressEvent {
+                        scan_id: worker_scan_id.clone(),
+                        processed: progress.processed,
+                        total: progress.total,
+                    },
+                );
+            }
+        })
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("owner scan task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn cancel_owner_scan(state: State<'_, AppState>, scan_id: String) -> bool {
+    state.cancel_owner_scan_token(&scan_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn get_nodes_by_ids(
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    node_ids: Vec<u32>,
+    sort_by: Option<SortColumn>,
+    sort_dir: Option<SortDir>,
+    size_mode: Option<SizeMode>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> CoreResult<PageResult<NodeRowDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        let ids: Vec<NodeId> = node_ids.into_iter().map(NodeId).collect();
+        Ok(core_get_nodes_by_ids(
+            &store,
+            NodeId(scope_node_id),
+            &ids,
+            sort_by.unwrap_or_default(),
+            sort_dir.unwrap_or_default(),
+            size_mode.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        ))
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("get nodes by ids task failed: {e}")))?
+}
+
+#[tauri::command]
 pub async fn smart_select_duplicates(
     state: State<'_, AppState>,
     scan_id: String,
@@ -2164,6 +2306,45 @@ mod tests {
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].node_ids.len(), 2);
+    }
+
+    #[test]
+    fn owner_scan_runs_lock_free_after_candidate_snapshot() {
+        let base =
+            std::env::temp_dir().join(format!("cuadisk-owner-lockfree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("owned.txt"), b"owner payload").unwrap();
+
+        let opts = ScanOptions {
+            targets: vec![base.to_string_lossy().into_owned()],
+            prefer_mft: false,
+            exclude_patterns: Vec::new(),
+        };
+        let store = scan_targets(&opts, &ScanCancelToken::new(), |_| {}).unwrap();
+        let lock = Arc::new(RwLock::new(store));
+
+        let candidates = {
+            let guard = read_unpoison(&lock);
+            collect_owner_candidates(&guard, guard.root_id())
+        };
+        assert_eq!(candidates.len(), 1);
+
+        let mut _write_guard = lock
+            .try_write()
+            .expect("store lock must be released before Win32 owner syscalls");
+        let buckets = scan_owners_from_candidates(
+            candidates,
+            SizeMode::Logical,
+            &ScanCancelToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(buckets[0].file_count, 1);
+        assert_eq!(buckets[0].logical_size, 13);
     }
 
     #[test]

@@ -259,3 +259,18 @@ export interface DedupHardlinkResult {
   dedupedNodeIds: number[];
   summary: ScanSummaryDto;
 }
+
+export interface OwnerBucketDto {
+  owner: string;
+  logicalSize: number;
+  allocatedSize: number;
+  fileCount: number;
+  percent: number;
+  sampleNodeIds: number[];
+}
+
+export interface OwnerProgressEvent {
+  scanId: string;
+  processed: number;
+  total: number;
+}

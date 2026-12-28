@@ -4,6 +4,7 @@ pub mod drives;
 pub mod duplicates;
 pub mod file_ops;
 pub mod filter;
+pub mod owners;
 pub mod query;
 pub mod scanner;
 pub mod store;
@@ -20,11 +21,16 @@ pub use file_ops::{
     show_properties_dialog, BatchOpReport, ConflictPolicy, DeleteMode, StructureMode,
 };
 pub use filter::{DateField, FilterOverlay, FilterSpec};
+pub use owners::{
+    collect_owner_candidates, scan_owners, scan_owners_from_candidates, OwnerBucketDto,
+    OwnerCandidate, OwnerProgress,
+};
 pub use query::{
     classify_extension, classify_extension_with_overrides, compute_charts, compute_treemap,
-    get_age_distribution, get_extensions_summary, get_file_view, get_tree_children, search_nodes,
-    search_nodes_with_preset, AgeBucketDto, ChartSliceDto, ExtensionBucketDto, NodeRowDto,
-    PageResult, SearchPreset, SizeMode, SortColumn, SortDir, TreemapRectDto,
+    get_age_distribution, get_extensions_summary, get_file_view, get_nodes_by_ids,
+    get_tree_children, search_nodes, search_nodes_with_preset, AgeBucketDto, ChartSliceDto,
+    ExtensionBucketDto, NodeRowDto, PageResult, SearchPreset, SizeMode, SortColumn, SortDir,
+    TreemapRectDto,
 };
 pub use scanner::{
     scan_targets, to_extended_path, ScanCancelToken, ScanOptions, ScanProgress, TopChildPreview,

@@ -18,6 +18,8 @@ import type {
   HardlinkGroupRequest,
   NodeRowDto,
   OpsProgressEvent,
+  OwnerBucketDto,
+  OwnerProgressEvent,
   PageResult,
   ScanErrorEvent,
   ScanProgressEvent,
@@ -209,6 +211,31 @@ export function dedupHardlink(params: {
   return invoke<DedupHardlinkResult>("dedup_hardlink", params);
 }
 
+export function startOwnerScan(params: {
+  scanId: string;
+  scopeNodeId: number;
+  sizeMode?: SizeMode;
+}): Promise<OwnerBucketDto[]> {
+  return invoke<OwnerBucketDto[]>("start_owner_scan", params);
+}
+
+export function cancelOwnerScan(scanId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_owner_scan", { scanId });
+}
+
+export function getNodesByIds(params: {
+  scanId: string;
+  scopeNodeId: number;
+  nodeIds: number[];
+  sortBy?: SortColumn;
+  sortDir?: SortDir;
+  sizeMode?: SizeMode;
+  offset?: number;
+  limit?: number;
+}): Promise<PageResult<NodeRowDto>> {
+  return invoke<PageResult<NodeRowDto>>("get_nodes_by_ids", params);
+}
+
 export function deleteNodes(params: {
   scanId: string;
   nodeIds: number[];
@@ -288,4 +315,10 @@ export function onDupProgress(
   handler: (event: DuplicateProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<DuplicateProgressEvent>("dup:progress", (e) => handler(e.payload));
+}
+
+export function onOwnerProgress(
+  handler: (event: OwnerProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<OwnerProgressEvent>("owner:progress", (e) => handler(e.payload));
 }
