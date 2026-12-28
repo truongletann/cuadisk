@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AgeBucketDto,
+  BloatItemDto,
   BulkOpResult,
   ChartSliceDto,
   ConflictPolicy,
@@ -195,6 +196,16 @@ export function getDevSweeperItems(params: {
   includeGlobalCaches?: boolean;
 }): Promise<DevArtifactDto[]> {
   return invoke<DevArtifactDto[]>("get_dev_sweeper_items", params);
+}
+
+export function getWindowsBloat(scanId?: string | null): Promise<BloatItemDto[]> {
+  return invoke<BloatItemDto[]>("get_windows_bloat", {
+    scanId: scanId ?? null,
+  });
+}
+
+export function launchWindowsTool(tool: string): Promise<void> {
+  return invoke<void>("launch_windows_tool", { tool });
 }
 
 export function startDuplicateScan(params: {

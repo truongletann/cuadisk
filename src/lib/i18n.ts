@@ -311,6 +311,35 @@ const en: Record<string, string> = {
   "snapshot.badge": "Snapshot",
   "snapshot.statusNew": "New",
   "snapshot.statusRemoved": "Removed",
+  "bloat.title": "Windows Bloat Inspector",
+  "bloat.readonlyBadge": "Read-Only",
+  "bloat.readonlyNotice": "System files are inspected read-only and are never modified or deleted directly.",
+  "bloat.totalSummarySingle": "{count} item · {size} total detected",
+  "bloat.totalSummaryPlural": "{count} items · {size} total detected",
+  "bloat.refresh": "Refresh",
+  "bloat.empty": "No Windows bloat items detected.",
+  "bloat.openFolder": "Open Folder",
+  "bloat.launchTool": "Open Windows Tool",
+  "bloat.copyCommand": "Copy Command",
+  "bloat.copied": "Copied!",
+  "bloat.explain.hiberfil":
+    "Stores RAM state for Windows Hibernation and Fast Startup. Run this command in an elevated (Admin) terminal to disable hibernation and reclaim the file.",
+  "bloat.explain.pagefile":
+    "Virtual memory backing file managed by Windows. Adjust its custom size or move it to another drive via System Properties > Performance > Virtual Memory.",
+  "bloat.explain.swapfile":
+    "Modern UWP/Store app suspend paging file managed alongside Storage Sense and virtual memory settings.",
+  "bloat.explain.recycleBin":
+    "Deleted files waiting in the Recycle Bin on the active drive. Empty safely or clean via Windows Disk Cleanup.",
+  "bloat.explain.userTemp":
+    "Per-user temporary files and installer caches in %TEMP%. Open in Explorer to review and remove old temp files not currently in use.",
+  "bloat.explain.windowsTemp":
+    "System-wide Windows temporary files in C:\\Windows\\Temp. Open in Explorer to review leftover logs and installer temp files.",
+  "bloat.explain.windowsUpdate":
+    "Downloaded Windows Update installation packages cached in SoftwareDistribution\\Download. Clean safely using Disk Cleanup (Clean up system files).",
+  "bloat.explain.winsxs":
+    "Windows Side-by-Side Component Store holding system binaries and update backups (many entries are hardlinks). Never delete manually; run DISM in an elevated terminal to purge superseded components.",
+  "bloat.explain.wslVhdx":
+    "WSL2 and Docker Desktop virtual disk files (.vhdx) grow dynamically and do not shrink automatically when Linux files are deleted. Copy `wsl --shutdown` first, then compact the .vhdx via `Optimize-VHD -Mode Full` (Admin PowerShell) or `diskpart` (`compact vdisk`).",
   "placeholder.upcoming": "{view} view is scheduled for {task}.",
 };
 
@@ -625,6 +654,35 @@ const vi: Record<string, string> = {
   "snapshot.badge": "Snapshot",
   "snapshot.statusNew": "Mới",
   "snapshot.statusRemoved": "Đã xóa",
+  "bloat.title": "Kiểm tra dung lượng Windows",
+  "bloat.readonlyBadge": "Chỉ đọc",
+  "bloat.readonlyNotice": "Các tệp hệ thống chỉ được kiểm tra đọc, tuyệt đối không chỉnh sửa hay xóa trực tiếp.",
+  "bloat.totalSummarySingle": "{count} mục · Tổng {size} phát hiện",
+  "bloat.totalSummaryPlural": "{count} mục · Tổng {size} phát hiện",
+  "bloat.refresh": "Làm mới",
+  "bloat.empty": "Không phát hiện mục chiếm dung lượng Windows nào.",
+  "bloat.openFolder": "Mở thư mục",
+  "bloat.launchTool": "Mở công cụ Windows",
+  "bloat.copyCommand": "Sao chép lệnh",
+  "bloat.copied": "Đã sao chép!",
+  "bloat.explain.hiberfil":
+    "Lưu trạng thái RAM cho chế độ Hibernate và Fast Startup của Windows. Chạy lệnh này trong Terminal quyền Admin để tắt Hibernate và thu hồi dung lượng.",
+  "bloat.explain.pagefile":
+    "Tệp bộ nhớ ảo (Virtual Memory) do Windows quản lý. Bạn có thể điều chỉnh kích thước hoặc chuyển sang ổ đĩa khác qua System Properties > Virtual Memory.",
+  "bloat.explain.swapfile":
+    "Tệp swap cho ứng dụng Windows hiện đại (UWP), được quản lý cùng Storage Sense và cài đặt bộ nhớ ảo.",
+  "bloat.explain.recycleBin":
+    "Các tệp đã xóa đang nằm trong Recycle Bin của ổ đĩa hiện tại. Hãy dọn dẹp an toàn bằng Windows Disk Cleanup.",
+  "bloat.explain.userTemp":
+    "Thư mục tệp tạm của người dùng (%TEMP%). Mở trong Explorer để kiểm tra và xóa các tệp tạm cũ không còn sử dụng.",
+  "bloat.explain.windowsTemp":
+    "Thư mục tệp tạm cấp hệ thống tại C:\\Windows\\Temp. Mở trong Explorer để kiểm tra các tệp log hoặc tệp cài đặt còn sót lại.",
+  "bloat.explain.windowsUpdate":
+    "Các gói cài đặt Windows Update đã tải về trong SoftwareDistribution\\Download. Hãy dọn an toàn qua Disk Cleanup (Clean up system files).",
+  "bloat.explain.winsxs":
+    "Kho thành phần Windows (Component Store) chứa tệp hệ thống và bản sao lưu cập nhật (nhiều tệp là hardlink). Tuyệt đối không xóa tay; hãy chạy lệnh DISM với quyền Admin để dọn dẹp an toàn.",
+  "bloat.explain.wslVhdx":
+    "Tệp đĩa ảo WSL2 và Docker Desktop (.vhdx) chỉ tự phình to và không tự thu nhỏ khi xóa dữ liệu trong Linux. Chạy `wsl --shutdown` trước, sau đó nén file .vhdx bằng `Optimize-VHD -Mode Full` (Admin PowerShell) hoặc `diskpart` (`compact vdisk`).",
   "placeholder.upcoming": "Giao diện {view} sẽ được hoàn thiện ở {task}.",
 };
 

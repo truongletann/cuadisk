@@ -41,6 +41,8 @@ pub fn run() {
             commands::save_snapshot_cmd,
             commands::open_snapshot_tab,
             commands::compare_snapshot_cmd,
+            commands::get_windows_bloat,
+            commands::launch_windows_tool,
         ])
         .run(tauri::generate_context!())
         .expect("error while running cuadisk");

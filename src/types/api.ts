@@ -314,3 +314,17 @@ export interface OpenSnapshotTabResult {
   meta: SnapshotMeta;
   summary: ScanSummaryDto;
 }
+
+export type BloatAction =
+  | { kind: "openPath"; value: string }
+  | { kind: "launchTool"; value: string }
+  | { kind: "copyCommand"; value: string };
+
+export interface BloatItemDto {
+  id: string;
+  title: string;
+  path: string;
+  bytes: number;
+  explanationKey: string;
+  safeAction: BloatAction;
+}

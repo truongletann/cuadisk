@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+pub mod bloat;
 pub mod drives;
 pub mod duplicates;
 pub mod file_ops;
@@ -11,6 +12,10 @@ pub mod snapshot;
 pub mod store;
 pub mod sweeper;
 
+pub use bloat::{
+    inspect_bloat_from_cache, inspect_bloat_layout, inspect_windows_bloat,
+    snapshot_bloat_from_store, BloatAction, BloatItemDto, BloatRoots, StoreBloatCache,
+};
 pub use drives::{list_drives, DriveInfo};
 pub use duplicates::{
     collect_duplicate_candidates, deduplicate_hardlink, deduplicate_hardlink_detailed,

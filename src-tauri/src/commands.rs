@@ -11,14 +11,15 @@ use cuadisk_core::{
     find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    list_drives, load_snapshot, open_in_explorer, open_terminal_at, prepare_snapshot,
-    scan_owners_from_candidates, scan_targets, search_nodes_with_preset, show_properties_dialog,
-    smart_select, write_prepared_snapshot, AgeBucketDto, BatchOpReport, ChartSliceDto,
-    ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto, DriveInfo,
-    DuplicateGroup, ExtensionBucketDto, FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto,
-    OwnerBucketDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore,
-    SearchPreset, SizeMode, SmartSelectRule, SnapshotMeta, SortColumn, SortDir, StructureMode,
-    TopChildPreview, TreemapRectDto,
+    inspect_bloat_from_cache, inspect_windows_bloat, list_drives, load_snapshot,
+    open_in_explorer, open_terminal_at, prepare_snapshot, scan_owners_from_candidates,
+    scan_targets, search_nodes_with_preset, show_properties_dialog, smart_select,
+    snapshot_bloat_from_store, write_prepared_snapshot, AgeBucketDto, BatchOpReport, BloatItemDto,
+    ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
+    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, FolderDeltaDto, NodeFlags, NodeId,
+    NodeRowDto, OwnerBucketDto, PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress,
+    ScanStore, SearchPreset, SizeMode, SmartSelectRule, SnapshotMeta, SortColumn, SortDir,
+    StructureMode, TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -2299,6 +2300,100 @@ pub fn show_properties(path: String) -> CoreResult<()> {
     show_properties_dialog(&path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllowedWindowsTool {
+    Cleanmgr,
+    StorageSense,
+    SysdmCpl,
+}
+
+impl AllowedWindowsTool {
+    fn shell_target(self) -> &'static str {
+        match self {
+            Self::Cleanmgr => "cleanmgr.exe",
+            Self::StorageSense => "ms-settings:storagesense",
+            Self::SysdmCpl => "sysdm.cpl",
+        }
+    }
+}
+
+fn parse_allowed_windows_tool(tool: &str) -> CoreResult<AllowedWindowsTool> {
+    match tool {
+        "cleanmgr.exe" => Ok(AllowedWindowsTool::Cleanmgr),
+        "ms-settings:storagesense" => Ok(AllowedWindowsTool::StorageSense),
+        "sysdm.cpl" => Ok(AllowedWindowsTool::SysdmCpl),
+        _ => Err(CoreError::InvalidInput(format!(
+            "tool '{tool}' is not in the Windows tool allowlist"
+        ))),
+    }
+}
+
+#[cfg(windows)]
+fn spawn_allowed_windows_tool(tool: AllowedWindowsTool) -> CoreResult<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb_wide = to_wide_null("open");
+    let target_wide = to_wide_null(tool.shell_target());
+    let handle = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb_wide.as_ptr()),
+            PCWSTR(target_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = handle.0 as isize;
+    if code <= 32 {
+        return Err(CoreError::Other(format!(
+            "failed to launch '{}' (code {code})",
+            tool.shell_target()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn spawn_allowed_windows_tool(_tool: AllowedWindowsTool) -> CoreResult<()> {
+    Err(CoreError::Other(
+        "Windows tools are only supported on Windows".into(),
+    ))
+}
+
+#[tauri::command]
+pub async fn get_windows_bloat(
+    state: State<'_, AppState>,
+    scan_id: Option<String>,
+) -> CoreResult<Vec<BloatItemDto>> {
+    let entry = match scan_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => Some(state.get_scan(id)?),
+        None => None,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(entry) = entry {
+            let cache = {
+                let store = read_unpoison(&entry.store);
+                snapshot_bloat_from_store(&store)
+            };
+            Ok(inspect_bloat_from_cache(&cache))
+        } else {
+            Ok(inspect_windows_bloat(None))
+        }
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("windows bloat task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn launch_windows_tool(tool: String) -> CoreResult<()> {
+    let allowed = parse_allowed_windows_tool(&tool)?;
+    spawn_allowed_windows_tool(allowed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2759,5 +2854,51 @@ mod tests {
         assert!(json.contains("baselineMeta"));
         assert!(json.contains("topGrowth"));
         assert!(json.contains("removedFolders"));
+    }
+
+    #[test]
+    fn launch_windows_tool_allowlist_rejects_arbitrary_commands() {
+        assert_eq!(
+            parse_allowed_windows_tool("cleanmgr.exe").unwrap(),
+            AllowedWindowsTool::Cleanmgr
+        );
+        assert_eq!(
+            parse_allowed_windows_tool("ms-settings:storagesense").unwrap(),
+            AllowedWindowsTool::StorageSense
+        );
+        assert_eq!(
+            parse_allowed_windows_tool("sysdm.cpl").unwrap(),
+            AllowedWindowsTool::SysdmCpl
+        );
+
+        for bad in [
+            "",
+            "cmd.exe",
+            "powershell.exe",
+            "cleanmgr.exe & calc.exe",
+            "sysdm.cpl ",
+            "ms-settings:windowsupdate",
+        ] {
+            let err = parse_allowed_windows_tool(bad).unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)), "expected InvalidInput for '{bad}'");
+        }
+    }
+
+    #[test]
+    fn windows_bloat_snapshot_releases_store_lock_before_disk_checks() {
+        let mut store = ScanStore::new(r"C:\", ScanMode::NtfsMft);
+        let root = store.root_id();
+        store.add_node(root, "hiberfil.sys", NodeFlags::SYSTEM, 4096, 4096, 0, 0, 0, 1);
+        store.finalize_aggregation();
+        let lock = Arc::new(RwLock::new(store));
+
+        let cache = {
+            let guard = read_unpoison(&lock);
+            snapshot_bloat_from_store(&guard)
+        };
+        let _write_guard = lock
+            .try_write()
+            .expect("store lock must be released before bloat fallback disk checks");
+        assert_eq!(cache.sizes.get(r"c:\hiberfil.sys"), Some(&4096));
     }
 }

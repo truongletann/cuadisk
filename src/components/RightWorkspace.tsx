@@ -22,6 +22,7 @@ import { ExtensionsTab } from "./tabs/ExtensionsTab";
 import { FileViewTab } from "./tabs/FileViewTab";
 import { SearchTab } from "./tabs/SearchTab";
 import { UsersTab } from "./tabs/UsersTab";
+import { WindowsBloatTab } from "./tabs/WindowsBloatTab";
 
 export interface RightWorkspaceProps {
   tabId: string;
@@ -34,7 +35,6 @@ interface ViewTabMeta {
   id: ViewTab;
   labelKey: string;
   Icon: typeof FolderTree;
-  upcomingTask?: string;
 }
 
 const VIEW_TABS: ViewTabMeta[] = [
@@ -47,18 +47,13 @@ const VIEW_TABS: ViewTabMeta[] = [
   { id: "search", labelKey: "tab.search", Icon: Search },
   { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck },
   { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles },
-  { id: "windowsBloat", labelKey: "tab.windowsBloat", Icon: HardDriveDownload, upcomingTask: "Task 14" },
+  { id: "windowsBloat", labelKey: "tab.windowsBloat", Icon: HardDriveDownload },
 ];
 
 export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWorkspaceProps) {
   const locale = useAppStore((s) => s.locale);
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const rootPath = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.rootPath ?? "",
-  );
-
-  const currentMeta = VIEW_TABS.find((tab) => tab.id === activeView) ?? VIEW_TABS[0];
 
   return (
     <section className="fluent-split-right">
@@ -148,21 +143,7 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
           rootId={rootId}
         />
       ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6">
-          <currentMeta.Icon size={24} style={{ color: "var(--accent-text)", opacity: 0.75 }} />
-          <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
-            {t(locale, currentMeta.labelKey)}
-          </div>
-          <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-            {t(locale, "scan.scopeRoot")}: {rootPath}
-          </div>
-          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {t(locale, "placeholder.upcoming", {
-              view: t(locale, currentMeta.labelKey),
-              task: currentMeta.upcomingTask ?? "upcoming task",
-            })}
-          </div>
-        </div>
+        <WindowsBloatTab tabId={tabId} scanId={scanId} />
       )}
     </section>
   );

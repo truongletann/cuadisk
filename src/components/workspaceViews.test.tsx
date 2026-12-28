@@ -30,6 +30,8 @@ vi.mock("../lib/ipc", () => ({
   openTerminal: vi.fn(),
   showProperties: vi.fn(),
   rescanBranch: vi.fn(),
+  getWindowsBloat: vi.fn().mockResolvedValue([]),
+  launchWindowsTool: vi.fn().mockResolvedValue(undefined),
 }));
 
 import * as ipc from "../lib/ipc";
@@ -390,9 +392,9 @@ describe("Task 9 workspace views", () => {
       expect(ipc.rescanBranch).toHaveBeenCalledWith("scan-1", 0);
     });
 
-    // Switch to placeholder tab
+    // Switch to live Windows Bloat tab
     fireEvent.click(screen.getByRole("tab", { name: "Windows Bloat" }));
-    expect(await screen.findByText(/Task 14/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("bloat-total-summary")).toBeInTheDocument();
   });
 
   it("DetailsTab Up button navigates to true parent when subfolder was selected from FolderTree (including empty subfolder)", async () => {
