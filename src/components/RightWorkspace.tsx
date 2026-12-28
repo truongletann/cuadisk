@@ -13,7 +13,10 @@ import {
 import { t } from "../lib/i18n";
 import { useAppStore } from "../store/appStore";
 import type { ViewTab } from "../types/api";
+import { AgeTab } from "./tabs/AgeTab";
+import { ChartsTab } from "./tabs/ChartsTab";
 import { DetailsTab } from "./tabs/DetailsTab";
+import { ExtensionsTab } from "./tabs/ExtensionsTab";
 import { FileViewTab } from "./tabs/FileViewTab";
 
 export interface RightWorkspaceProps {
@@ -33,9 +36,9 @@ interface ViewTabMeta {
 const VIEW_TABS: ViewTabMeta[] = [
   { id: "details", labelKey: "tab.details", Icon: FolderTree },
   { id: "fileView", labelKey: "tab.fileView", Icon: FileText },
-  { id: "charts", labelKey: "tab.charts", Icon: PieChart, upcomingTask: "Task 10" },
-  { id: "extensions", labelKey: "tab.extensions", Icon: BarChart3, upcomingTask: "Task 10" },
-  { id: "age", labelKey: "tab.age", Icon: Clock, upcomingTask: "Task 10" },
+  { id: "charts", labelKey: "tab.charts", Icon: PieChart },
+  { id: "extensions", labelKey: "tab.extensions", Icon: BarChart3 },
+  { id: "age", labelKey: "tab.age", Icon: Clock },
   { id: "users", labelKey: "tab.users", Icon: Users, upcomingTask: "Task 11" },
   { id: "search", labelKey: "tab.search", Icon: Search, upcomingTask: "Task 11" },
   { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck, upcomingTask: "Task 12" },
@@ -86,6 +89,27 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
         />
       ) : activeView === "fileView" ? (
         <FileViewTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "charts" ? (
+        <ChartsTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "extensions" ? (
+        <ExtensionsTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "age" ? (
+        <AgeTab
           tabId={tabId}
           scanId={scanId}
           scopeNodeId={scopeNodeId}
