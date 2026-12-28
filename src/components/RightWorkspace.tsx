@@ -63,19 +63,21 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
         aria-label="Analysis views"
         style={{ overflowX: "auto" }}
       >
-        {VIEW_TABS.map(({ id, labelKey, Icon }) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={activeView === id}
-            className="fluent-viewtab"
-            data-active={activeView === id}
-            onClick={() => setActiveView(id)}
-          >
-            <Icon size={12} />
-            {t(locale, labelKey)}
-          </button>
+        {VIEW_TABS.map(({ id, labelKey, Icon }, idx) => (
+          <span key={id} className="inline-flex items-center">
+            {idx === 3 && <span className="fluent-viewbar-sep" aria-hidden="true" />}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === id}
+              className="fluent-viewtab"
+              data-active={activeView === id}
+              onClick={() => setActiveView(id)}
+            >
+              <Icon size={12} />
+              {t(locale, labelKey)}
+            </button>
+          </span>
         ))}
       </div>
 

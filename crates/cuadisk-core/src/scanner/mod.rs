@@ -35,6 +35,8 @@ pub struct ScanProgress {
     pub folders_scanned: u64,
     pub bytes_scanned: u64,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub access_denied_count: u64,
     pub top_children: Vec<TopChildPreview>,
 }
 
@@ -298,6 +300,7 @@ mod tests {
             folders_scanned: 2,
             bytes_scanned: 4096,
             elapsed_ms: 55,
+            access_denied_count: 1,
             top_children: vec![TopChildPreview {
                 name: "sub".into(),
                 bytes: 4096,

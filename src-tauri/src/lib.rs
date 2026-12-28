@@ -119,6 +119,7 @@ pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mo
             commands::save_snapshot_cmd,
             commands::open_snapshot_tab,
             commands::compare_snapshot_cmd,
+            commands::sync_auto_baseline_cmd,
             commands::export_report,
             commands::import_csv_scan,
             commands::get_windows_bloat,

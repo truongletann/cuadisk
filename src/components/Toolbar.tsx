@@ -458,8 +458,8 @@ export function Toolbar({
       <div className="relative" ref={dropdownRef}>
         <button
           type="button"
-          className="fluent-btn"
-          style={{ minWidth: 158, justifyContent: "space-between" }}
+          className="fluent-btn fluent-target-btn"
+          style={{ justifyContent: "space-between" }}
           onClick={() => setDropdownOpen((open) => !open)}
           aria-expanded={dropdownOpen}
           aria-haspopup="listbox"
@@ -710,7 +710,7 @@ export function Toolbar({
         <option value="kb">{t(locale, "unit.kb")}</option>
       </select>
 
-      <div className="relative flex items-center gap-1 flex-1" ref={advRef} style={{ minWidth: 150, maxWidth: 300 }}>
+      <div className="relative flex items-center gap-1 flex-1 fluent-filter-group" ref={advRef}>
         <div className="relative flex-1">
           <Filter
             size={12}

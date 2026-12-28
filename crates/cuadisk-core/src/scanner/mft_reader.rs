@@ -792,6 +792,7 @@ pub fn scan_ntfs_mft(
                     folders_scanned: folders_scanned.load(Ordering::Relaxed),
                     bytes_scanned: bytes_scanned.load(Ordering::Relaxed),
                     elapsed_ms,
+                    access_denied_count: 0,
                     top_children: Vec::new(),
                 });
             }
@@ -808,6 +809,7 @@ pub fn scan_ntfs_mft(
         folders_scanned: u64::from(root.folder_count),
         bytes_scanned: root.allocated_size.max(root.logical_size),
         elapsed_ms: start.elapsed().as_millis() as u64,
+        access_denied_count: 0,
         top_children: final_top_children(&store),
     });
     Ok(store)

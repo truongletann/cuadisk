@@ -143,8 +143,8 @@ A restrained obsidian-and-porcelain neutral architecture anchored by a single lu
 Desktop-first full-viewport shell (`100vw × 100vh`, `overflow: hidden`) designed for `1100px` minimum width up to ultrawide monitors:
 - **Top Chrome:** 46px command bar (`fluent-toolbar`) + 32px multi-scan tab strip (`fluent-tab-bar` when tabs are open).
 - **Launch Storage Overview:** 2-column split — 310px left local drive rail (`overview-rail`) + fluid right overview deck (`overview-deck`) with 28px horizontal padding and 20px vertical section rhythm.
-- **Active Scan Workspace:** TreeSize 2-pane resizable split (`fluent-split`) with 5px interactive splitter (`fluent-splitter`), 27px virtualized rows (`--row-height`), and 10 right-hand analytical tabs.
-- **Bottom Chrome:** Collapsible 36px DaisyDisk Staging Collector bar (`fluent-collector`, expanding up to 170px tray) anchored above the 26px Status Bar (`fluent-statusbar`).
+- **Active Scan Workspace:** Flexible two-pane resizable split (`fluent-split`) with collapsible right panel (expanding the directory tree full width on narrow viewports or side-by-side project comparisons), 5px interactive splitter (`fluent-splitter`), switchable row density (`Compact 27px` / `Comfortable 34px`), two-way table↔chart hover highlight sync, and 10 right-hand analytical tabs grouped cleanly into Core Views (Details, File View, Charts) and Specialized Tools.
+- **Bottom Chrome:** Collapsible 36px Staging Collector bar (`fluent-collector`) expanding up to a 240px Review Drawer with ancestor-deduplicated reclaimable totals, per-item deletion consequences, OneDrive cloud-only protection, and `Esc` dismissal, anchored above the 26px Status Bar (`fluent-statusbar`) showing Auto-Baseline comparison timestamps and access-denied folder counts.
 
 ## Elevation & Depth
 

@@ -1,10 +1,33 @@
 import { NODE_FLAGS } from "../types/api";
 
-export type SafetyTier = "safe" | "caution" | "system";
+export type SafetyTier = "safe" | "caution" | "system" | "cloud";
 
 export interface SafetyAssessment {
   tier: SafetyTier;
   reasonKey: string;
+  consequenceKey: string;
+}
+
+export interface StagedLikeItem {
+  scanId: string;
+  nodeId: number | null;
+  name: string;
+  path: string;
+  bytes: number;
+  isDir: boolean;
+  flags?: number;
+  extension?: string;
+}
+
+export interface StagedAnalysis<T extends StagedLikeItem = StagedLikeItem> {
+  effectiveItems: T[];
+  deletableItems: T[];
+  coveredByMap: Map<string, string>;
+  effectiveBytes: number;
+  deletableBytes: number;
+  hasCloudItems: boolean;
+  hasHardlinkItems: boolean;
+  cloudCount: number;
 }
 
 const SAFE_DIR_NAMES = new Set([
@@ -100,8 +123,75 @@ const CAUTION_EXTENSIONS = new Set([
 
 const SAFE_EXTENSIONS = new Set(["tmp", "temp", "log", "dmp", "chk", "crdownload"]);
 
-function normalizeWinPath(path: string): string {
+export function normalizeWinPathKey(path: string): string {
   return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+function normalizeWinPath(path: string): string {
+  return normalizeWinPathKey(path);
+}
+
+/**
+ * Computes ancestor-deduplicated cleanup totals so staging both a parent folder
+ * (`core47-v2`, 64 GB) and its child (`core47-v2\target`, 34 GB) counts 64 GB
+ * once rather than double-counting 98 GB. Cloud-only (OneDrive Files On-Demand)
+ * items are excluded from quick deletion to prevent accidental cloud wipes.
+ */
+export function analyzeStagedItems<T extends StagedLikeItem>(items: T[]): StagedAnalysis<T> {
+  const normalized = items.map((item) => ({
+    item,
+    key: normalizeWinPathKey(item.path),
+  }));
+
+  // Sort shortest path first so parents are always visited before descendants.
+  const sorted = [...normalized].sort((a, b) => a.key.length - b.key.length);
+  const coveredByMap = new Map<string, string>();
+  const kept: Array<{ item: T; key: string }> = [];
+
+  for (const entry of sorted) {
+    const coveringParent = kept.find(
+      (anc) => anc.item.isDir && entry.key.startsWith(`${anc.key}\\`),
+    );
+    if (coveringParent) {
+      coveredByMap.set(entry.key, coveringParent.item.name);
+      continue;
+    }
+    kept.push(entry);
+  }
+
+  const effectiveItems = kept.map((k) => k.item);
+  const effectiveBytes = effectiveItems.reduce((sum, it) => sum + Math.max(0, it.bytes), 0);
+
+  let hasCloudItems = false;
+  let hasHardlinkItems = false;
+  let cloudCount = 0;
+
+  for (const it of items) {
+    const flags = it.flags ?? 0;
+    if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
+      hasCloudItems = true;
+      cloudCount += 1;
+    }
+    if ((flags & NODE_FLAGS.HARDLINK_DEDUPED) !== 0) {
+      hasHardlinkItems = true;
+    }
+  }
+
+  const deletableItems = effectiveItems.filter(
+    (it) => ((it.flags ?? 0) & NODE_FLAGS.CLOUD_OFFLINE) === 0,
+  );
+  const deletableBytes = deletableItems.reduce((sum, it) => sum + Math.max(0, it.bytes), 0);
+
+  return {
+    effectiveItems,
+    deletableItems,
+    coveredByMap,
+    effectiveBytes,
+    deletableBytes,
+    hasCloudItems,
+    hasHardlinkItems,
+    cloudCount,
+  };
 }
 
 function getSegments(normPath: string): string[] {
@@ -127,6 +217,15 @@ export function assessPathSafety(input: {
   const segments = getSegments(normPath);
   const flags = input.flags ?? 0;
 
+  // 0. Cloud-only / OneDrive Files On-Demand must be surfaced explicitly before generic rules
+  if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
+    return {
+      tier: "cloud",
+      reasonKey: "safety.reason.cloud",
+      consequenceKey: "safety.consequence.cloud",
+    };
+  }
+
   // 1. Safe explicit OS caches before general system check (e.g., Windows\Temp, SoftwareDistribution\Download, $Recycle.Bin)
   if (
     normPath.endsWith("\\windows\\temp") ||
@@ -135,7 +234,11 @@ export function assessPathSafety(input: {
     normPath.includes("\\softwaredistribution\\download\\") ||
     segments.includes("$recycle.bin")
   ) {
-    return { tier: "safe", reasonKey: "safety.reason.cacheTemp" };
+    return {
+      tier: "safe",
+      reasonKey: "safety.reason.cacheTemp",
+      consequenceKey: "safety.consequence.cacheTemp",
+    };
   }
 
   // 2. System / protected files & directories
@@ -155,12 +258,30 @@ export function assessPathSafety(input: {
           s === "[ntfs metadata]"),
     )
   ) {
-    return { tier: "system", reasonKey: "safety.reason.system" };
+    return {
+      tier: "system",
+      reasonKey: "safety.reason.system",
+      consequenceKey: "safety.consequence.system",
+    };
   }
 
   // 3. Safe dev caches & temp files
   if (input.isDir && SAFE_DIR_NAMES.has(nameLower)) {
-    return { tier: "safe", reasonKey: "safety.reason.devOrCache" };
+    const isDevDeps =
+      nameLower === "node_modules" ||
+      nameLower === ".venv" ||
+      nameLower === "venv" ||
+      nameLower === ".next" ||
+      nameLower === ".nuxt" ||
+      nameLower === ".svelte-kit" ||
+      nameLower === ".turbo" ||
+      nameLower === ".wrangler" ||
+      nameLower === ".gradle";
+    return {
+      tier: "safe",
+      reasonKey: "safety.reason.devOrCache",
+      consequenceKey: isDevDeps ? "safety.consequence.devDeps" : "safety.consequence.cacheTemp",
+    };
   }
   if (
     normPath.includes("\\npm-cache") ||
@@ -170,7 +291,11 @@ export function assessPathSafety(input: {
     normPath.includes("\\uv\\cache") ||
     normPath.includes("\\appdata\\local\\temp")
   ) {
-    return { tier: "safe", reasonKey: "safety.reason.cacheTemp" };
+    return {
+      tier: "safe",
+      reasonKey: "safety.reason.cacheTemp",
+      consequenceKey: "safety.consequence.cacheTemp",
+    };
   }
 
   const ext = (
@@ -181,15 +306,30 @@ export function assessPathSafety(input: {
     .toLowerCase();
 
   if (!input.isDir && SAFE_EXTENSIONS.has(ext)) {
-    return { tier: "safe", reasonKey: "safety.reason.tempFile" };
+    return {
+      tier: "safe",
+      reasonKey: "safety.reason.tempFile",
+      consequenceKey: "safety.consequence.cacheTemp",
+    };
   }
 
   // 4. Caution: installers, archives, virtual disks, Downloads, AppData, generic build/target dirs
   if (input.isDir && CAUTION_DIR_NAMES.has(nameLower)) {
-    return { tier: "caution", reasonKey: "safety.reason.review" };
+    return {
+      tier: "caution",
+      reasonKey: "safety.reason.review",
+      consequenceKey:
+        nameLower === "target"
+          ? "safety.consequence.rustTarget"
+          : "safety.consequence.general",
+    };
   }
   if (!input.isDir && CAUTION_EXTENSIONS.has(ext)) {
-    return { tier: "caution", reasonKey: "safety.reason.archiveOrInstaller" };
+    return {
+      tier: "caution",
+      reasonKey: "safety.reason.archiveOrInstaller",
+      consequenceKey: "safety.consequence.archive",
+    };
   }
 
   return null;

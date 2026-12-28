@@ -1,5 +1,5 @@
-import { Filter, X } from "lucide-react";
-import { formatBytes, formatCount, formatDuration, formatScanMode } from "../lib/format";
+import { Filter, GitCompare, ShieldAlert, X } from "lucide-react";
+import { formatBytes, formatCount, formatDate, formatDuration, formatScanMode } from "../lib/format";
 import { t } from "../lib/i18n";
 import { getActiveTab, useAppStore } from "../store/appStore";
 
@@ -26,6 +26,9 @@ export function StatusBar({ onClearFilter }: StatusBarProps) {
       : activeTab.summary.totalLogicalBytes
     : (activeTab?.progress?.bytesScanned ?? 0);
   const filterActive = Boolean(activeTab?.summary?.hasFilter || activeTab?.activeFilter);
+  const accessDeniedCount =
+    activeTab?.summary?.accessDeniedCount ?? activeTab?.progress?.accessDeniedCount ?? 0;
+  const baselineCompareDate = activeTab?.compareResult?.baselineMeta?.createdAtSecs ?? null;
 
   return (
     <footer className="fluent-statusbar" role="status" aria-live="polite">
@@ -56,6 +59,39 @@ export function StatusBar({ onClearFilter }: StatusBarProps) {
           <span className="num" style={{ textAlign: "left" }}>
             {t(locale, "status.folders", { count: formatCount(totalFolders) })}
           </span>
+          {accessDeniedCount > 0 && (
+            <>
+              <span className="fluent-status-sep" />
+              <span className="fluent-badge fluent-badge-warn">
+                <ShieldAlert size={10} />
+                {t(locale, "status.accessDenied", { count: formatCount(accessDeniedCount) })}
+              </span>
+            </>
+          )}
+          {activeTab.status === "cancelled" && (
+            <>
+              <span className="fluent-status-sep" />
+              <span className="fluent-badge fluent-badge-warn">
+                {t(locale, "status.incompleteScan")}
+              </span>
+            </>
+          )}
+          {activeTab.status === "ready" && baselineCompareDate !== null ? (
+            <>
+              <span className="fluent-status-sep" />
+              <span className="fluent-badge fluent-badge-accent">
+                <GitCompare size={10} />
+                {t(locale, "baseline.compared", { date: formatDate(baselineCompareDate) })}
+              </span>
+            </>
+          ) : activeTab.status === "ready" && activeTab.baselineStatus === "savedFirst" ? (
+            <>
+              <span className="fluent-status-sep" />
+              <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {t(locale, "baseline.savedFirst")}
+              </span>
+            </>
+          ) : null}
         </>
       )}
 

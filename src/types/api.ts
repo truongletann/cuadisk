@@ -2,6 +2,7 @@ export type ScanMode = "ntfsMft" | "win32" | "combined" | "importedCsv";
 export type SizeMode = "logical" | "allocated";
 export type UnitMode = "auto" | "gb" | "mb" | "kb";
 export type ThemeMode = "dark" | "light";
+export type DensityMode = "compact" | "comfortable";
 export type Locale = "vi" | "en";
 
 export type ViewTab =
@@ -77,6 +78,7 @@ export interface ScanProgressEvent {
   foldersScanned: number;
   bytesScanned: number;
   elapsedMs: number;
+  accessDeniedCount?: number;
   topChildren: TopChildPreview[];
 }
 
@@ -99,6 +101,13 @@ export interface ScanSummaryDto {
   elapsedMs: number;
   hasFilter: boolean;
   isSnapshot?: boolean;
+  accessDeniedCount?: number;
+}
+
+export interface AutoBaselineResult {
+  status: "savedFirst" | "compared" | "skipped";
+  compareResult: SnapshotCompareResult | null;
+  baselineSavedAtSecs: number;
 }
 
 export interface FilterSpec {

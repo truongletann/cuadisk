@@ -384,6 +384,8 @@ pub struct ScanSummaryDto {
     pub has_filter: bool,
     #[serde(default)]
     pub is_snapshot: bool,
+    #[serde(default)]
+    pub access_denied_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,7 +418,17 @@ pub struct ScanProgressEvent {
     pub folders_scanned: u64,
     pub bytes_scanned: u64,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub access_denied_count: u64,
     pub top_children: Vec<TopChildPreview>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBaselineResult {
+    pub status: String,
+    pub compare_result: Option<SnapshotCompareResult>,
+    pub baseline_saved_at_secs: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,6 +565,7 @@ fn build_scan_summary(
         elapsed_ms,
         has_filter: store.active_filter().is_some(),
         is_snapshot,
+        access_denied_count: store.access_denied_count(),
     }
 }
 
@@ -1243,6 +1256,7 @@ pub fn start_scan(
                         folders_scanned: p.folders_scanned,
                         bytes_scanned: p.bytes_scanned,
                         elapsed_ms: p.elapsed_ms,
+                        access_denied_count: p.access_denied_count,
                         top_children: p.top_children,
                     },
                 );
@@ -1367,6 +1381,7 @@ pub async fn rescan_branch(
                         folders_scanned: p.folders_scanned,
                         bytes_scanned: p.bytes_scanned,
                         elapsed_ms: p.elapsed_ms,
+                        access_denied_count: p.access_denied_count,
                         top_children: p.top_children,
                     },
                 );
@@ -2535,6 +2550,99 @@ pub async fn compare_snapshot_cmd(
     .map_err(|e| CoreError::Other(format!("compare snapshot task failed: {e}")))?
 }
 
+fn baseline_file_path(settings_path: &Path, targets: &[String]) -> PathBuf {
+    let mut keys: Vec<String> = targets.iter().map(|t| normalize_path_key(t)).collect();
+    keys.sort();
+    keys.dedup();
+    let joined = keys.join("|");
+    // Deterministic 64-bit FNV-1a hash for local baseline filename.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in joined.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let dir = settings_path
+        .parent()
+        .map(|p| p.join("baselines"))
+        .unwrap_or_else(|| PathBuf::from("baselines"));
+    dir.join(format!("baseline-{hash:016x}.cdsnap"))
+}
+
+fn sync_auto_baseline_inner(
+    settings_path: &Path,
+    targets: &[String],
+    store: &ScanStore,
+) -> CoreResult<AutoBaselineResult> {
+    let baseline_path = baseline_file_path(settings_path, targets);
+    let baseline_path_str = baseline_path.to_string_lossy().into_owned();
+
+    let compare_result = if baseline_path.is_file() {
+        match load_snapshot(&baseline_path) {
+            Ok((baseline_meta, baseline_store)) => {
+                let diff = compare_stores(&baseline_store, store);
+                Some(SnapshotCompareResult {
+                    baseline_meta,
+                    baseline_path: baseline_path_str,
+                    root_delta_logical: diff.root_delta_logical,
+                    root_delta_allocated: diff.root_delta_allocated,
+                    root_delta_files: diff.root_delta_files,
+                    top_growth: diff.top_growth(25),
+                    top_shrink: diff.top_shrink(25),
+                    removed_folders: diff.removed_folders(25),
+                    entries: diff.entries,
+                })
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(parent) = baseline_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let (new_meta, prepared_store) = prepare_snapshot(store, false);
+    let tmp_path = baseline_path.with_extension("cdsnap.tmp");
+    write_prepared_snapshot(&new_meta, &prepared_store, &tmp_path)?;
+    if baseline_path.exists() {
+        let _ = std::fs::remove_file(&baseline_path);
+    }
+    std::fs::rename(&tmp_path, &baseline_path)
+        .map_err(|e| CoreError::Other(format!("failed to replace baseline snapshot: {e}")))?;
+
+    Ok(AutoBaselineResult {
+        status: if compare_result.is_some() {
+            "compared".to_owned()
+        } else {
+            "savedFirst".to_owned()
+        },
+        compare_result,
+        baseline_saved_at_secs: new_meta.created_at_secs,
+    })
+}
+
+#[tauri::command]
+pub async fn sync_auto_baseline_cmd(
+    state: State<'_, AppState>,
+    scan_id: String,
+) -> CoreResult<AutoBaselineResult> {
+    let entry = state.get_scan(&scan_id)?;
+    if entry.is_snapshot {
+        return Ok(AutoBaselineResult {
+            status: "skipped".to_owned(),
+            compare_result: None,
+            baseline_saved_at_secs: 0,
+        });
+    }
+    let settings_path = state.settings_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        sync_auto_baseline_inner(&settings_path, &entry.targets, &store)
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("auto-baseline sync task failed: {e}")))?
+}
+
 #[tauri::command]
 pub async fn export_report(
     state: State<'_, AppState>,
@@ -3342,5 +3450,35 @@ mod tests {
             };
         }
         assert!(!state.cancel_op_token(&op_id));
+    }
+
+    #[test]
+    fn auto_baseline_saves_first_and_compares_second_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("settings.json");
+        let targets = vec![r"D:\Workspace".to_owned()];
+
+        let mut store1 = ScanStore::new(r"D:\Workspace", ScanMode::Win32);
+        let root1 = store1.root_id();
+        let proj1 = store1.add_node(root1, "core47", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        store1.add_node(proj1, "a.bin", NodeFlags::empty(), 1000, 4096, 0, 0, 0, 0);
+        store1.finalize_aggregation();
+
+        let first = sync_auto_baseline_inner(&settings_path, &targets, &store1).unwrap();
+        assert_eq!(first.status, "savedFirst");
+        assert!(first.compare_result.is_none());
+
+        let mut store2 = ScanStore::new(r"D:\Workspace", ScanMode::Win32);
+        let root2 = store2.root_id();
+        let proj2 = store2.add_node(root2, "core47", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        store2.add_node(proj2, "a.bin", NodeFlags::empty(), 1000, 4096, 0, 0, 0, 0);
+        store2.add_node(proj2, "b.bin", NodeFlags::empty(), 2500, 4096, 0, 0, 0, 0);
+        store2.finalize_aggregation();
+
+        let second = sync_auto_baseline_inner(&settings_path, &targets, &store2).unwrap();
+        assert_eq!(second.status, "compared");
+        let cmp = second.compare_result.expect("expected compare result on 2nd scan");
+        assert_eq!(cmp.root_delta_logical, 2500);
+        assert_eq!(cmp.root_delta_allocated, 4096);
     }
 }

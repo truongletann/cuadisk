@@ -43,6 +43,7 @@ import {
   rescanBranch,
   setTreeFilter,
   startScan,
+  syncAutoBaseline,
 } from "./lib/ipc";
 import { getActiveTab, useAppStore } from "./store/appStore";
 import type { FilterSpec } from "./types/api";
@@ -59,6 +60,8 @@ function capacityLevel(percentUsed: number): "ok" | "warn" | "danger" {
 
 export default function App() {
   const theme = useAppStore((s) => s.theme);
+  const density = useAppStore((s) => s.density);
+  const rightPaneOpen = useAppStore((s) => s.rightPaneOpen);
   const locale = useAppStore((s) => s.locale);
   const drives = useAppStore((s) => s.drives);
   const isElevated = useAppStore((s) => s.isElevated);
@@ -92,6 +95,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-density", density);
+  }, [density]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -160,7 +167,26 @@ export default function App() {
 
     Promise.all([
       onScanProgress((ev) => useAppStore.getState().updateScanProgress(ev)),
-      onScanComplete((summary) => useAppStore.getState().completeScan(summary)),
+      onScanComplete((summary) => {
+        const st = useAppStore.getState();
+        st.completeScan(summary);
+        if (!summary.isSnapshot && typeof syncAutoBaseline === "function") {
+          void syncAutoBaseline(summary.scanId)
+            .then((res) => {
+              if (disposed) return;
+              const live = useAppStore.getState();
+              if (res.status === "compared" && res.compareResult) {
+                live.setCompareResult(summary.scanId, res.compareResult);
+                live.setTabBaselineStatus(summary.scanId, "compared");
+              } else if (res.status === "savedFirst") {
+                live.setTabBaselineStatus(summary.scanId, "savedFirst");
+              }
+            })
+            .catch(() => {
+              // Non-fatal auto-baseline persistence error
+            });
+        }
+      }),
       onScanError((ev) => useAppStore.getState().failScan(ev)),
       onOpsProgress((ev) => {
         useAppStore.getState().setActiveOp(ev);
@@ -366,6 +392,16 @@ export default function App() {
         if (filterInputRef.current && !filterInputRef.current.disabled) {
           filterInputRef.current.focus();
           filterInputRef.current.select();
+        }
+        return;
+      }
+      if (e.altKey && e.key === "ArrowUp" && !e.ctrlKey && !e.metaKey) {
+        const tab = getActiveTab(useAppStore.getState());
+        const rootId = tab?.summary?.rootId ?? 0;
+        if (tab && tab.status === "ready" && tab.activeScopeId !== rootId) {
+          e.preventDefault();
+          const parentId = tab.scopeParents[tab.activeScopeId] ?? rootId;
+          useAppStore.getState().setScope(tab.id, parentId);
         }
         return;
       }
@@ -839,6 +875,10 @@ export default function App() {
                         <kbd className="fluent-kbd">Ctrl + F</kbd>
                       </div>
                       <div className="overview-shortcut-row">
+                        <span>{t(locale, "overview.shortcut.upParent")}</span>
+                        <kbd className="fluent-kbd">Alt + ↑</kbd>
+                      </div>
+                      <div className="overview-shortcut-row">
                         <span>{t(locale, "overview.shortcut.rescan")}</span>
                         <kbd className="fluent-kbd">F5</kbd>
                       </div>
@@ -978,6 +1018,11 @@ export default function App() {
         ) : activeTab.status === "error" || activeTab.status === "cancelled" ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-8">
             <h1 className="sr-only">cuadisk</h1>
+            {activeTab.status === "cancelled" && (
+              <span className="fluent-badge fluent-badge-warn">
+                {t(locale, "status.incompleteScan")}
+              </span>
+            )}
             <div className="text-sm font-semibold" style={{ color: "var(--status-danger)" }}>
               {t(locale, activeTab.status === "cancelled" ? "scan.cancelled" : "scan.failed")}
             </div>
@@ -990,7 +1035,10 @@ export default function App() {
         ) : (
           <div ref={splitContainerRef} className="fluent-split">
             <h1 className="sr-only">cuadisk</h1>
-            <div className="fluent-split-left" style={{ width: leftPaneWidth }}>
+            <div
+              className="fluent-split-left"
+              style={rightPaneOpen ? { width: leftPaneWidth } : { flex: 1, width: "100%" }}
+            >
               <FolderTree
                 key={activeTab.scanId}
                 tabId={activeTab.id}
@@ -1001,31 +1049,35 @@ export default function App() {
               />
             </div>
 
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize folder tree"
-              tabIndex={0}
-              className="fluent-splitter"
-              data-dragging={draggingSplit}
-              onMouseDown={handleSplitterMouseDown}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowLeft") {
-                  e.preventDefault();
-                  setLeftPaneWidth((w) => Math.max(MIN_LEFT_PANE_PX, w - 20));
-                } else if (e.key === "ArrowRight") {
-                  e.preventDefault();
-                  setLeftPaneWidth((w) => Math.min(MAX_LEFT_PANE_PX, w + 20));
-                }
-              }}
-            />
+            {rightPaneOpen && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize folder tree"
+                  tabIndex={0}
+                  className="fluent-splitter"
+                  data-dragging={draggingSplit}
+                  onMouseDown={handleSplitterMouseDown}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      setLeftPaneWidth((w) => Math.max(MIN_LEFT_PANE_PX, w - 20));
+                    } else if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      setLeftPaneWidth((w) => Math.min(MAX_LEFT_PANE_PX, w + 20));
+                    }
+                  }}
+                />
 
-            <RightWorkspace
-              tabId={activeTab.id}
-              scanId={activeTab.scanId}
-              scopeNodeId={activeTab.activeScopeId}
-              rootId={activeTab.summary?.rootId ?? 0}
-            />
+                <RightWorkspace
+                  tabId={activeTab.id}
+                  scanId={activeTab.scanId}
+                  scopeNodeId={activeTab.activeScopeId}
+                  rootId={activeTab.summary?.rootId ?? 0}
+                />
+              </>
+            )}
           </div>
         )}
       </main>

@@ -6,10 +6,13 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Columns3,
   Folder,
   FolderOpen,
   Loader2,
+  PanelRightClose,
+  PanelRightOpen,
 } from "lucide-react";
 import { formatBytes, formatCount, formatDate, formatPercent } from "../lib/format";
 import { t } from "../lib/i18n";
@@ -17,7 +20,7 @@ import { getTreeChildren } from "../lib/ipc";
 import { assessPathSafety } from "../lib/safety";
 import { useAppStore } from "../store/appStore";
 import { COLLECTOR_DRAG_MIME, encodeStagedDragPayload } from "./StagingCollector";
-import type { NodeRowDto, SortColumn, SortDir } from "../types/api";
+import { NODE_FLAGS, type NodeRowDto, type SortColumn, type SortDir } from "../types/api";
 import { BulkOpsModal } from "./BulkOpsModal";
 import { ConfirmDeleteModal, ContextMenu, useNodeOperations } from "./ContextMenu";
 import {
@@ -126,6 +129,11 @@ export function FolderTree({
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
+  const density = useAppStore((s) => s.density);
+  const rightPaneOpen = useAppStore((s) => s.rightPaneOpen);
+  const toggleRightPane = useAppStore((s) => s.toggleRightPane);
+  const hoveredNodeId = useAppStore((s) => s.hoveredNodeId);
+  const setHoveredNodeId = useAppStore((s) => s.setHoveredNodeId);
   const tab = useAppStore((s) => s.tabs.find((item) => item.id === tabId) ?? null);
   const activeScopeId = tab?.activeScopeId ?? rootId;
   const dataVersion = tab?.dataVersion ?? 0;
@@ -312,14 +320,20 @@ export function FolderTree({
     return out;
   }, [rootRow, expandedIds, childrenCache, loadingIds]);
 
+  const effectiveRowHeight = density === "comfortable" ? 34 : ROW_HEIGHT;
+
   const virtualizer = useVirtualizer({
     count: flatItems.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => effectiveRowHeight,
     overscan: 10,
     initialRect: { width: 420, height: 600 },
     observeElementRect: observeViewportRect,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [effectiveRowHeight, virtualizer]);
 
   const activeColumns = useMemo(
     () => TREE_COLUMNS.filter((col) => visibleCols.has(col.key)),
@@ -490,6 +504,15 @@ export function FolderTree({
             ) : null;
           })()}
           <span className="fluent-grid-cell-text">{row.name}</span>
+          {(row.flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0 && (
+            <span
+              className="ml-1.5 inline-flex items-center gap-0.5 text-[10px]"
+              style={{ color: "var(--accent-text)", flexShrink: 0 }}
+              title={t(locale, "safety.reason.cloud")}
+            >
+              <Cloud size={10} />
+            </span>
+          )}
         </div>
       );
     }
@@ -546,40 +569,53 @@ export function FolderTree({
       <div className="fluent-pane-bar">
         <Folder size={13} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
         <span className="font-semibold truncate">{t(locale, "tree.title")}</span>
-        <div ref={pickerRef} className="relative ml-auto">
+        <div className="ml-auto flex items-center gap-1.5">
           <button
             type="button"
-            className="fluent-btn"
-            style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-            aria-label={t(locale, "tree.toggleColumns")}
-            aria-expanded={colPickerOpen}
-            onClick={() => setColPickerOpen((o) => !o)}
+            className="fluent-btn fluent-btn-icon"
+            style={{ width: 24, height: 22 }}
+            title={t(locale, rightPaneOpen ? "workspace.hidePanel" : "workspace.showPanel")}
+            aria-label={t(locale, rightPaneOpen ? "workspace.hidePanel" : "workspace.showPanel")}
+            aria-pressed={!rightPaneOpen}
+            onClick={toggleRightPane}
           >
-            <Columns3 size={12} />
-            {t(locale, "col.columns")}
+            {rightPaneOpen ? <PanelRightClose size={12} /> : <PanelRightOpen size={12} />}
           </button>
+          <div ref={pickerRef} className="relative">
+            <button
+              type="button"
+              className="fluent-btn"
+              style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+              aria-label={t(locale, "tree.toggleColumns")}
+              aria-expanded={colPickerOpen}
+              onClick={() => setColPickerOpen((o) => !o)}
+            >
+              <Columns3 size={12} />
+              {t(locale, "col.columns")}
+            </button>
 
-          {colPickerOpen && (
-            <div className="fluent-col-picker-popover">
-              {TREE_COLUMNS.map((col) => {
-                const label =
-                  col.key === "size" && sizeMode === "allocated"
-                    ? t(locale, "col.allocated")
-                    : t(locale, col.labelKey);
-                return (
-                  <label key={col.key} className="fluent-col-picker-item">
-                    <input
-                      type="checkbox"
-                      checked={visibleCols.has(col.key)}
-                      disabled={col.locked}
-                      onChange={() => toggleColumn(col.key)}
-                    />
-                    <span>{label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
+            {colPickerOpen && (
+              <div className="fluent-col-picker-popover">
+                {TREE_COLUMNS.map((col) => {
+                  const label =
+                    col.key === "size" && sizeMode === "allocated"
+                      ? t(locale, "col.allocated")
+                      : t(locale, col.labelKey);
+                  return (
+                    <label key={col.key} className="fluent-col-picker-item">
+                      <input
+                        type="checkbox"
+                        checked={visibleCols.has(col.key)}
+                        disabled={col.locked}
+                        onChange={() => toggleColumn(col.key)}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -710,7 +746,12 @@ export function FolderTree({
                     data-node-id={row.nodeId}
                     data-selected={isScope}
                     data-scope={isScope}
+                    data-hovered={hoveredNodeId === row.nodeId}
                     className="fluent-grid-row"
+                    onMouseEnter={() => setHoveredNodeId(row.nodeId)}
+                    onMouseLeave={() => {
+                      if (hoveredNodeId === row.nodeId) setHoveredNodeId(null);
+                    }}
                     draggable={!isRoot}
                     onDragStart={(e) => {
                       if (isRoot) return;

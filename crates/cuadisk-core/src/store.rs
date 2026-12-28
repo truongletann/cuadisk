@@ -194,6 +194,8 @@ pub struct ScanStore {
     nodes: Vec<Node>,
     name_slab: String,
     extensions: ExtensionTable,
+    #[serde(default)]
+    access_denied_count: u64,
     #[serde(skip)]
     filter_spec: Option<FilterSpec>,
     #[serde(skip)]
@@ -237,6 +239,7 @@ impl ScanStore {
             nodes: Vec::new(),
             name_slab: String::new(),
             extensions: ExtensionTable::new(),
+            access_denied_count: 0,
             filter_spec: None,
             filter_overlay: None,
         };
@@ -293,6 +296,16 @@ impl ScanStore {
     #[inline]
     pub fn scan_mode(&self) -> ScanMode {
         self.scan_mode
+    }
+
+    #[inline]
+    pub fn access_denied_count(&self) -> u64 {
+        self.access_denied_count
+    }
+
+    #[inline]
+    pub fn set_access_denied_count(&mut self, count: u64) {
+        self.access_denied_count = count;
     }
 
     #[inline]

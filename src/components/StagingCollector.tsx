@@ -1,19 +1,26 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
-  Folder,
+  Cloud,
   File as FileIcon,
+  Folder,
+  FolderOpen,
   Layers,
   Trash2,
   X,
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
-import { deleteNodes } from "../lib/ipc";
-import { assessPathSafety } from "../lib/safety";
+import { deleteNodes, getDrives, isTauriRuntime, openExplorer } from "../lib/ipc";
+import {
+  analyzeStagedItems,
+  assessPathSafety,
+  normalizeWinPathKey,
+} from "../lib/safety";
 import { getActiveTab, useAppStore, type StagedCleanupItem } from "../store/appStore";
-import type { DeleteMode } from "../types/api";
+import { NODE_FLAGS, type DeleteMode } from "../types/api";
 import { ConfirmDeleteModal } from "./ContextMenu";
 
 export const COLLECTOR_DRAG_MIME = "application/x-cuadisk-staged";
@@ -27,12 +34,12 @@ export function decodeStagedDragPayload(raw: string): StagedCleanupItem[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (x): x is StagedCleanupItem =>
-        Boolean(x) &&
-        typeof x.path === "string" &&
-        typeof x.name === "string" &&
-        typeof x.scanId === "string" &&
-        typeof x.bytes === "number",
+      (it): it is StagedCleanupItem =>
+        Boolean(it) &&
+        typeof it.scanId === "string" &&
+        typeof it.path === "string" &&
+        typeof it.name === "string" &&
+        typeof it.bytes === "number",
     );
   } catch {
     return [];
@@ -42,13 +49,13 @@ export function decodeStagedDragPayload(raw: string): StagedCleanupItem[] {
 export function StagingCollector() {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
+  const activeTab = useAppStore(getActiveTab);
   const stagedItems = useAppStore((s) => s.stagedItems);
   const stagedExpanded = useAppStore((s) => s.stagedExpanded);
-  const activeTab = useAppStore((s) => getActiveTab(s));
+  const stageItems = useAppStore((s) => s.stageItems);
   const unstageItem = useAppStore((s) => s.unstageItem);
   const clearStagedItems = useAppStore((s) => s.clearStagedItems);
   const setStagedExpanded = useAppStore((s) => s.setStagedExpanded);
-  const stageItems = useAppStore((s) => s.stageItems);
   const setToastError = useAppStore((s) => s.setToastError);
   const setActiveOp = useAppStore((s) => s.setActiveOp);
 
@@ -56,22 +63,37 @@ export function StagingCollector() {
   const [busy, setBusy] = useState(false);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
 
-  const totalBytes = useMemo(
-    () => stagedItems.reduce((acc, it) => acc + Math.max(0, it.bytes), 0),
-    [stagedItems],
-  );
+  const analysis = useMemo(() => analyzeStagedItems(stagedItems), [stagedItems]);
+
+  // Close the Review drawer on Esc (unless permanent confirm modal is open)
+  useEffect(() => {
+    if (!stagedExpanded || confirmPermanent) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setStagedExpanded(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmPermanent, setStagedExpanded, stagedExpanded]);
 
   const runBatchDelete = useCallback(
     async (mode: DeleteMode) => {
-      if (stagedItems.length === 0 || busy) {
-        return;
-      }
+      if (busy || analysis.deletableItems.length === 0) return;
       setBusy(true);
-      setToastError(null);
+      setActiveOp({
+        opId: "collector-batch",
+        scanId: analysis.deletableItems[0]?.scanId ?? "",
+        operation: "delete",
+        processed: 0,
+        total: analysis.deletableItems.length,
+        freedBytes: 0,
+        currentPath: analysis.deletableItems[0]?.path ?? "",
+      });
 
-      // Group staged items by scanId so each ScanStore updates cleanly
+      // Group ancestor-deduplicated, non-cloud items by scanId
       const byScan = new Map<string, StagedCleanupItem[]>();
-      for (const item of stagedItems) {
+      for (const item of analysis.deletableItems) {
         const list = byScan.get(item.scanId) ?? [];
         list.push(item);
         byScan.set(item.scanId, list);
@@ -100,7 +122,7 @@ export function StagingCollector() {
             mode,
           });
           for (const [errPath, msg] of res.report.errors) {
-            failedPaths.add(errPath.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase());
+            failedPaths.add(normalizeWinPathKey(errPath));
             errors.push(`${errPath}: ${msg}`);
           }
 
@@ -113,11 +135,28 @@ export function StagingCollector() {
           }
         }
 
-        // Remove succeeded items from the collector; keep failed items visible for user review
+        // Remove succeeded items (and any children covered by them); keep failed or cloud-protected items visible
         for (const it of stagedItems) {
-          const norm = it.path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-          if (!failedPaths.has(norm)) {
+          const flags = it.flags ?? 0;
+          if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
+            continue;
+          }
+          const norm = normalizeWinPathKey(it.path);
+          const coveredParentFailed = Array.from(failedPaths).some(
+            (fp) => norm === fp || norm.startsWith(`${fp}\\`),
+          );
+          if (!coveredParentFailed) {
             unstageItem(it.path);
+          }
+        }
+
+        // Re-measure actual free disk space after cleanup completes
+        if (isTauriRuntime()) {
+          try {
+            const refreshedDrives = await getDrives();
+            useAppStore.getState().setDrives(refreshedDrives);
+          } catch {
+            // Non-fatal drive refresh error
           }
         }
 
@@ -132,7 +171,7 @@ export function StagingCollector() {
         setActiveOp(null);
       }
     },
-    [busy, setActiveOp, setToastError, stagedItems, unstageItem],
+    [analysis.deletableItems, busy, setActiveOp, setToastError, stagedItems, unstageItem],
   );
 
   // Only show the dock when a scan tab is open or items are already staged
@@ -168,6 +207,154 @@ export function StagingCollector() {
         }
       }}
     >
+      {stagedExpanded && stagedItems.length > 0 && (
+        <div
+          className="fluent-collector-tray"
+          role="region"
+          aria-label={t(locale, "collector.review", { count: stagedItems.length })}
+        >
+          <div className="fluent-collector-notice-bar">
+            <span style={{ color: "var(--text-secondary)" }}>
+              {t(locale, "collector.estimateNote")}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {analysis.coveredByMap.size > 0 && (
+                <span className="fluent-badge fluent-badge-accent">
+                  {t(locale, "collector.ancestorNotice")}
+                </span>
+              )}
+              {analysis.hasCloudItems && (
+                <span className="fluent-badge fluent-badge-warn">
+                  <Cloud size={11} />
+                  {t(locale, "collector.cloudNotice", { count: analysis.cloudCount })}
+                </span>
+              )}
+              {analysis.hasHardlinkItems && (
+                <span className="fluent-badge fluent-badge-warn">
+                  <AlertTriangle size={11} />
+                  {t(locale, "collector.hardlinkNotice")}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {stagedItems.map((item) => {
+            const norm = normalizeWinPathKey(item.path);
+            const coveredBy = analysis.coveredByMap.get(norm);
+            const isCloud = ((item.flags ?? 0) & NODE_FLAGS.CLOUD_OFFLINE) !== 0;
+            const safety = assessPathSafety({
+              name: item.name,
+              path: item.path,
+              isDir: item.isDir,
+              flags: item.flags,
+              extension: item.extension,
+            });
+            const consequenceText = t(
+              locale,
+              safety?.consequenceKey ?? "safety.consequence.general",
+            );
+
+            return (
+              <div
+                key={item.path}
+                className="fluent-collector-row"
+                data-covered={Boolean(coveredBy)}
+                data-cloud={isCloud}
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <span className="mt-0.5 flex-shrink-0">
+                    {isCloud ? (
+                      <Cloud size={13} style={{ color: "var(--accent-text)" }} />
+                    ) : item.isDir ? (
+                      <Folder size={13} style={{ color: "var(--accent-text)" }} />
+                    ) : (
+                      <FileIcon size={13} style={{ color: "var(--text-secondary)" }} />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {safety && (
+                        <span
+                          className="safety-dot"
+                          data-tier={safety.tier}
+                          title={t(locale, safety.reasonKey)}
+                        />
+                      )}
+                      <span className="font-semibold text-[12px] truncate" style={{ maxWidth: 220 }}>
+                        {item.name}
+                      </span>
+                      <span
+                        className="truncate text-[11px]"
+                        style={{
+                          color: "var(--text-muted)",
+                          fontFamily: "var(--font-mono)",
+                          maxWidth: 360,
+                        }}
+                        title={item.path}
+                      >
+                        {item.path}
+                      </span>
+                      {coveredBy && (
+                        <span className="fluent-badge fluent-badge-accent">
+                          {t(locale, "collector.coveredBy", { parent: coveredBy })}
+                        </span>
+                      )}
+                      {isCloud && (
+                        <span className="fluent-badge fluent-badge-warn">
+                          {t(locale, "collector.cloudBlocked")}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="text-[11px] mt-0.5"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {consequenceText}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  <span
+                    className="num text-[11.5px]"
+                    style={{
+                      width: 80,
+                      color: coveredBy ? "var(--text-muted)" : "var(--text-primary)",
+                      textDecoration: coveredBy ? "line-through" : "none",
+                    }}
+                  >
+                    {formatBytes(item.bytes, unit)}
+                  </span>
+                  <button
+                    type="button"
+                    className="fluent-btn fluent-btn-icon"
+                    style={{ width: 22, height: 22 }}
+                    title={t(locale, "collector.openLocation")}
+                    aria-label={t(locale, "collector.openLocation")}
+                    onClick={() => {
+                      if (isTauriRuntime()) {
+                        void openExplorer(item.path);
+                      }
+                    }}
+                  >
+                    <FolderOpen size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="fluent-tab-close"
+                    aria-label={t(locale, "collector.removeItem", { name: item.name })}
+                    disabled={busy}
+                    onClick={() => unstageItem(item.path)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <div className="fluent-collector-bar">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -203,7 +390,7 @@ export function StagingCollector() {
             <span className="fluent-badge fluent-badge-accent num">
               {t(locale, "collector.reclaimSummary", {
                 count: stagedItems.length,
-                size: formatBytes(totalBytes, unit),
+                size: formatBytes(analysis.deletableBytes, unit),
               })}
             </span>
           )}
@@ -211,6 +398,16 @@ export function StagingCollector() {
 
         {stagedItems.length > 0 && (
           <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              className="fluent-btn"
+              style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
+              disabled={busy}
+              onClick={() => setStagedExpanded(!stagedExpanded)}
+            >
+              {t(locale, "collector.review", { count: stagedItems.length })}
+            </button>
+
             <button
               type="button"
               className="fluent-btn fluent-btn-ghost"
@@ -225,11 +422,11 @@ export function StagingCollector() {
               type="button"
               className="fluent-btn fluent-btn-primary"
               style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
-              disabled={busy}
+              disabled={busy || analysis.deletableItems.length === 0}
               onClick={() => void runBatchDelete("recycleBin")}
             >
               <Trash2 size={12} />
-              {t(locale, "collector.recycleAll", { count: stagedItems.length })}
+              {t(locale, "collector.recycleAll", { count: analysis.deletableItems.length })}
             </button>
 
             <span className="fluent-divider" style={{ height: 14 }} />
@@ -238,7 +435,7 @@ export function StagingCollector() {
               type="button"
               className="fluent-btn fluent-btn-danger"
               style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
-              disabled={busy}
+              disabled={busy || analysis.deletableItems.length === 0}
               onClick={() => setConfirmPermanent(true)}
             >
               {t(locale, "collector.permanentAll")}
@@ -247,61 +444,9 @@ export function StagingCollector() {
         )}
       </div>
 
-      {stagedExpanded && stagedItems.length > 0 && (
-        <div className="fluent-collector-tray">
-          {stagedItems.map((item) => {
-            const safety = assessPathSafety({
-              name: item.name,
-              path: item.path,
-              isDir: item.isDir,
-              flags: item.flags,
-              extension: item.extension,
-            });
-            return (
-              <div key={item.path} className="fluent-collector-row">
-                {item.isDir ? (
-                  <Folder size={13} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
-                ) : (
-                  <FileIcon size={13} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
-                )}
-                {safety && (
-                  <span
-                    className="safety-dot"
-                    data-tier={safety.tier}
-                    title={t(locale, safety.reasonKey)}
-                  />
-                )}
-                <span className="font-medium flex-shrink-0" style={{ maxWidth: 200 }}>
-                  {item.name}
-                </span>
-                <span
-                  className="overflow-hidden text-ellipsis whitespace-nowrap flex-1"
-                  style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11 }}
-                  title={item.path}
-                >
-                  {item.path}
-                </span>
-                <span className="num flex-shrink-0" style={{ width: 78, color: "var(--text-secondary)" }}>
-                  {formatBytes(item.bytes, unit)}
-                </span>
-                <button
-                  type="button"
-                  className="fluent-tab-close"
-                  aria-label={t(locale, "collector.removeItem", { name: item.name })}
-                  disabled={busy}
-                  onClick={() => unstageItem(item.path)}
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       {confirmPermanent && (
         <ConfirmDeleteModal
-          targets={stagedItems.map((it) => ({
+          targets={analysis.deletableItems.map((it) => ({
             nodeId: it.nodeId,
             path: it.path,
             logicalSize: it.bytes,

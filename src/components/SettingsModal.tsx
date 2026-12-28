@@ -12,6 +12,8 @@ export interface SettingsModalProps {
 
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const density = useAppStore((s) => s.density);
+  const setDensity = useAppStore((s) => s.setDensity);
   const settings = useAppStore((s) => s.settings);
   const settingsPath = useAppStore((s) => s.settingsPath);
   const portableMode = useAppStore((s) => s.portableMode);
@@ -198,6 +200,28 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   onClick={() => handleThemeChange("light")}
                 >
                   {t(locale, "settings.themeLight")}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <span>{t(locale, "workspace.density")}</span>
+              <div className="fluent-segmented" role="group" aria-label={t(locale, "workspace.density")}>
+                <button
+                  type="button"
+                  className="fluent-segmented-item"
+                  data-active={density === "compact"}
+                  onClick={() => setDensity("compact")}
+                >
+                  {t(locale, "workspace.densityCompact")}
+                </button>
+                <button
+                  type="button"
+                  className="fluent-segmented-item"
+                  data-active={density === "comfortable"}
+                  onClick={() => setDensity("comfortable")}
+                >
+                  {t(locale, "workspace.densityComfortable")}
                 </button>
               </div>
             </div>

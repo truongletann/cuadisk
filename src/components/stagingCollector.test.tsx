@@ -147,4 +147,62 @@ describe("DaisyDisk-style StagingCollector", () => {
     useAppStore.getState().closeTab(tabId);
     expect(useAppStore.getState().stagedItems).toHaveLength(0);
   });
+
+  it("avoids double-counting parent + nested child and protects Cloud-only items from quick delete", async () => {
+    useAppStore.getState().openScanTab({ scanId: "scan-dedup", targets: ["D:\\"] });
+    useAppStore.getState().stageItems([
+      {
+        scanId: "scan-dedup",
+        nodeId: 100,
+        name: "core47-v2",
+        path: "D:\\Workspace\\core47-v2",
+        bytes: 64 * 1024 * 1024,
+        isDir: true,
+      },
+      {
+        scanId: "scan-dedup",
+        nodeId: 101,
+        name: "target",
+        path: "D:\\Workspace\\core47-v2\\target",
+        bytes: 34 * 1024 * 1024,
+        isDir: true,
+      },
+      {
+        scanId: "scan-dedup",
+        nodeId: 102,
+        name: "synced.vhdx",
+        path: "D:\\OneDrive\\synced.vhdx",
+        bytes: 12 * 1024 * 1024,
+        isDir: false,
+        flags: 1 << 9, // NODE_FLAGS.CLOUD_OFFLINE
+      },
+    ]);
+
+    deleteNodesMock.mockResolvedValue({
+      report: { succeeded: 1, freedBytes: 64 * 1024 * 1024, bytesProcessed: 64 * 1024 * 1024, errors: [] },
+      summary: null,
+    });
+
+    render(<StagingCollector />);
+    // 64 MB counted once (NOT 98 MB or 110 MB)
+    expect(screen.getByText(/Giải phóng 64\.0+ MB/i)).toBeInTheDocument();
+    expect(screen.getByText(/Đã gộp trong core47-v2/i)).toBeInTheDocument();
+    expect(screen.getByText(/Chỉ trên Cloud/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Đưa vào Recycle Bin \(1\)/i }));
+
+    await waitFor(() => {
+      expect(deleteNodesMock).toHaveBeenCalledWith({
+        scanId: "scan-dedup",
+        nodeIds: [100],
+        extraPaths: [],
+        mode: "recycleBin",
+      });
+    });
+
+    // Cloud-only item remains protected in tray while local parent + child were cleared
+    await waitFor(() => {
+      expect(useAppStore.getState().stagedItems.map((i) => i.name)).toEqual(["synced.vhdx"]);
+    });
+  });
 });

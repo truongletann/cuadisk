@@ -4,6 +4,7 @@ import type {
   AgeBucketDto,
   AppSettings,
   AppSettingsResponse,
+  AutoBaselineResult,
   BloatItemDto,
   BulkOpResult,
   ChartSliceDto,
@@ -362,6 +363,10 @@ export function compareSnapshot(
     baselinePath,
     currentScanId,
   });
+}
+
+export function syncAutoBaseline(scanId: string): Promise<AutoBaselineResult> {
+  return invoke<AutoBaselineResult>("sync_auto_baseline_cmd", { scanId });
 }
 
 export function exportReport(params: {

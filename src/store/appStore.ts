@@ -3,6 +3,7 @@ import { buildTabLabel } from "../lib/format";
 import type {
   AppSettings,
   AppSettingsResponse,
+  DensityMode,
   DriveInfo,
   FilterSpec,
   Locale,
@@ -44,6 +45,7 @@ export interface ScanTabState {
   isSnapshot: boolean;
   snapshotMeta: SnapshotMeta | null;
   compareResult: SnapshotCompareResult | null;
+  baselineStatus: "savedFirst" | "compared" | null;
 }
 
 export interface StagedCleanupItem {
@@ -66,7 +68,10 @@ export interface AppStoreState {
   sizeMode: SizeMode;
   unit: UnitMode;
   theme: ThemeMode;
+  density: DensityMode;
   locale: Locale;
+  rightPaneOpen: boolean;
+  hoveredNodeId: number | null;
   isElevated: boolean;
   filterBarText: string;
   activeOp: OpsProgressEvent | null;
@@ -86,6 +91,10 @@ export interface AppStoreState {
   setUnit: (unit: UnitMode) => void;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  setDensity: (density: DensityMode) => void;
+  setRightPaneOpen: (open: boolean) => void;
+  toggleRightPane: () => void;
+  setHoveredNodeId: (nodeId: number | null) => void;
   setLocale: (locale: Locale) => void;
   toggleLocale: () => void;
   setActiveView: (view: ViewTab) => void;
@@ -116,6 +125,7 @@ export interface AppStoreState {
   openSnapshotResult: (result: OpenSnapshotTabResult) => string;
   openCsvScanResult: (summary: ScanSummaryDto) => string;
   setCompareResult: (tabId: string, compareResult: SnapshotCompareResult | null) => void;
+  setTabBaselineStatus: (tabId: string, status: "savedFirst" | "compared" | null) => void;
   clearCompareResult: (tabId: string) => void;
   bumpDataVersion: (tabId: string) => void;
   setActiveOp: (op: OpsProgressEvent | null) => void;
@@ -158,7 +168,10 @@ function createInitialData() {
     sizeMode: "logical" as SizeMode,
     unit: "auto" as UnitMode,
     theme: "dark" as ThemeMode,
+    density: "compact" as DensityMode,
     locale: "vi" as Locale,
+    rightPaneOpen: true,
+    hoveredNodeId: null as number | null,
     isElevated: false,
     filterBarText: "",
     activeOp: null as OpsProgressEvent | null,
@@ -227,6 +240,11 @@ function createActions(): Omit<
         const theme = prev.theme === "dark" ? "light" : "dark";
         return { theme, settings: { ...prev.settings, theme } };
       }),
+    setDensity: (density) => updateState(() => ({ density })),
+    setRightPaneOpen: (rightPaneOpen) => updateState(() => ({ rightPaneOpen })),
+    toggleRightPane: () => updateState((prev) => ({ rightPaneOpen: !prev.rightPaneOpen })),
+    setHoveredNodeId: (hoveredNodeId) =>
+      updateState((prev) => (prev.hoveredNodeId === hoveredNodeId ? {} : { hoveredNodeId })),
     setLocale: (locale) =>
       updateState((prev) => ({
         locale,
@@ -295,6 +313,7 @@ function createActions(): Omit<
         isSnapshot: false,
         snapshotMeta: null,
         compareResult: null,
+        baselineStatus: null,
       };
 
       if (pending?.progress) {
@@ -564,6 +583,7 @@ function createActions(): Omit<
         isSnapshot: true,
         snapshotMeta: meta,
         compareResult: null,
+        baselineStatus: null,
       };
       updateState((prev) => ({
         tabs: [...prev.tabs, tab],
@@ -596,6 +616,7 @@ function createActions(): Omit<
         isSnapshot: true,
         snapshotMeta: null,
         compareResult: null,
+        baselineStatus: null,
       };
       updateState((prev) => ({
         tabs: [...prev.tabs, tab],
@@ -609,6 +630,13 @@ function createActions(): Omit<
       updateState((prev) => ({
         tabs: prev.tabs.map((tab) =>
           tab.id === tabId ? { ...tab, compareResult } : tab,
+        ),
+      })),
+
+    setTabBaselineStatus: (tabId, baselineStatus) =>
+      updateState((prev) => ({
+        tabs: prev.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, baselineStatus } : tab,
         ),
       })),
 

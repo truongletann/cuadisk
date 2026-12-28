@@ -118,6 +118,8 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const unit = useAppStore((s) => s.unit);
   const theme = useAppStore((s) => s.theme);
   const tab = useAppStore((s) => s.tabs.find((item) => item.id === tabId) ?? null);
+  const globalHoveredNodeId = useAppStore((s) => s.hoveredNodeId);
+  const setGlobalHoveredNodeId = useAppStore((s) => s.setHoveredNodeId);
   const dataVersion = tab?.dataVersion ?? 0;
   const scopePath =
     tab?.scopePaths[scopeNodeId] ?? (scopeNodeId === rootId ? tab?.rootPath ?? "" : "");
@@ -135,7 +137,24 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
 
   const [slices, setSlices] = useState<ChartSliceDto[]>([]);
   const [chartsLoading, setChartsLoading] = useState(false);
-  const [hoveredSliceIdx, setHoveredSliceIdx] = useState<number | null>(null);
+  const [localHoveredSliceIdx, setLocalHoveredSliceIdx] = useState<number | null>(null);
+
+  const syncedSliceIdx = useMemo(() => {
+    if (globalHoveredNodeId === null) return null;
+    const found = slices.findIndex((s) => s.nodeId === globalHoveredNodeId);
+    return found >= 0 ? found : null;
+  }, [globalHoveredNodeId, slices]);
+
+  const hoveredSliceIdx = localHoveredSliceIdx ?? syncedSliceIdx;
+
+  const setHoveredSliceIdx = useCallback(
+    (idx: number | null) => {
+      setLocalHoveredSliceIdx(idx);
+      const targetId = idx !== null ? (slices[idx]?.nodeId ?? null) : null;
+      setGlobalHoveredNodeId(targetId);
+    },
+    [setGlobalHoveredNodeId, slices],
+  );
   const [sunburstOuter, setSunburstOuter] = useState<Record<number, NodeRowDto[]>>({});
   const [hoveredOuter, setHoveredOuter] = useState<{
     parentIdx: number;

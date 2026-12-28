@@ -147,6 +147,7 @@ struct WalkContext<'a, F> {
     files_scanned: AtomicU64,
     folders_scanned: AtomicU64,
     bytes_scanned: AtomicU64,
+    access_denied: AtomicU64,
     top_buckets: OnceLock<Vec<TopBucket>>,
 }
 
@@ -171,6 +172,7 @@ impl<'a, F: Fn(ScanProgress) + Send + Sync> WalkContext<'a, F> {
             folders_scanned: self.folders_scanned.load(Ordering::Relaxed),
             bytes_scanned: self.bytes_scanned.load(Ordering::Relaxed),
             elapsed_ms,
+            access_denied_count: self.access_denied.load(Ordering::Relaxed),
             top_children,
         });
     }
@@ -341,6 +343,7 @@ pub(crate) fn walk_targets(
         files_scanned: AtomicU64::new(0),
         folders_scanned: AtomicU64::new(if is_combined { initial_tasks.len() as u64 } else { 0 }),
         bytes_scanned: AtomicU64::new(0),
+        access_denied: AtomicU64::new(0),
         top_buckets,
     };
 
@@ -366,10 +369,12 @@ pub(crate) fn walk_targets(
         return Err(CoreError::Cancelled);
     }
 
+    let denied = ctx.access_denied.load(Ordering::Relaxed);
     let mut store = ctx
         .store
         .into_inner()
         .map_err(|_| CoreError::Other("scan store mutex poisoned".into()))?;
+    store.set_access_denied_count(denied);
     store.finalize_aggregation();
 
     let root = store.node(store.root_id());
@@ -380,6 +385,7 @@ pub(crate) fn walk_targets(
         folders_scanned: u64::from(root.folder_count),
         bytes_scanned: root.logical_size,
         elapsed_ms: ctx.start.elapsed().as_millis() as u64,
+        access_denied_count: denied,
         top_children,
     });
 
@@ -442,7 +448,7 @@ fn walk_dir<'scope, F: Fn(ScanProgress) + Send + Sync>(
     search_pattern.push(0);
 
     let mut find_data = WIN32_FIND_DATAW::default();
-    let Ok(handle) = (unsafe {
+    let handle = match unsafe {
         FindFirstFileExW(
             PCWSTR(search_pattern.as_ptr()),
             FindExInfoBasic,
@@ -451,10 +457,15 @@ fn walk_dir<'scope, F: Fn(ScanProgress) + Send + Sync>(
             None,
             FIND_FIRST_EX_LARGE_FETCH,
         )
-    }) else {
-        return;
+    } {
+        Ok(h) => FindHandle(h),
+        Err(err) => {
+            if err.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult() {
+                ctx.access_denied.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
     };
-    let handle = FindHandle(handle);
 
     let display_trimmed = display_dir.trim_end_matches('\\');
     let mut slash_buf = display_trimmed.replace('\\', "/");
