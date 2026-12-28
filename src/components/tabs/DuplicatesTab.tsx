@@ -385,6 +385,14 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
     };
   }, [checkedIds, groups]);
 
+  const selectedBulkTargets = useMemo(
+    () =>
+      summaryStats.selectedTargets.filter(
+        (item): item is BulkTargetItem => item.nodeId != null,
+      ),
+    [summaryStats.selectedTargets],
+  );
+
   const pruneRemovedNodes = useCallback((removedIds: number[]) => {
     if (removedIds.length === 0) return;
     const removedSet = new Set(removedIds);
@@ -987,9 +995,7 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
         tabId={tabId}
         scanId={scanId}
         rootPath={rootPath}
-        targets={summaryStats.selectedTargets.filter(
-          (item): item is BulkTargetItem => item.nodeId != null,
-        )}
+        targets={selectedBulkTargets}
         onClose={() => setBulkMode(null)}
         onComplete={(result) => {
           pruneRemovedNodes(result.tombstonedNodeIds);

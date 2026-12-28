@@ -50,18 +50,20 @@ export function BulkOpsModal({
   const [deleteOriginalsAfterVerify, setDeleteOriginalsAfterVerify] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const isOpen = Boolean(mode) && targets.length > 0;
+
   useEffect(() => {
-    if (!mode || targets.length === 0) return;
+    if (!isOpen) return;
     setDestPath("");
     setStructureChoice("preserve");
     setConflict("autoRename");
     setDeleteOriginalsAfterVerify(false);
     setBusy(false);
     cancelRef.current?.focus();
-  }, [mode, targets]);
+  }, [isOpen, mode]);
 
   useEffect(() => {
-    if (!mode || targets.length === 0) return;
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         onClose();
@@ -69,9 +71,9 @@ export function BulkOpsModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, targets, busy, onClose]);
+  }, [isOpen, busy, onClose]);
 
-  if (!mode || targets.length === 0) {
+  if (!isOpen || !mode) {
     return null;
   }
 

@@ -182,13 +182,33 @@ fn is_reparse_point_meta(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT_RAW: u32 = 0x0400;
     let attrs = meta.file_attributes();
-    meta.file_type().is_symlink()
-        || ((attrs & FILE_ATTRIBUTE_REPARSE_POINT_RAW) != 0 && meta.is_dir())
+    meta.file_type().is_symlink() || (attrs & FILE_ATTRIBUTE_REPARSE_POINT_RAW) != 0
 }
 
 #[cfg(not(windows))]
 fn is_reparse_point_meta(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn is_dir_attribute(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY_RAW: u32 = 0x0010;
+    (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY_RAW) != 0
+}
+
+#[cfg(not(windows))]
+fn is_dir_attribute(meta: &std::fs::Metadata) -> bool {
+    meta.is_dir()
+}
+
+fn remove_reparse_point(ext_path: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    clear_readonly_if_present(ext_path);
+    if is_dir_attribute(meta) {
+        std::fs::remove_dir(ext_path)
+    } else {
+        std::fs::remove_file(ext_path)
+    }
 }
 
 fn is_cross_device_error(err: &std::io::Error) -> bool {
@@ -343,6 +363,15 @@ fn copy_file_verified(
     src_size: u64,
     cancel: &ScanCancelToken,
 ) -> CoreResult<u64> {
+    if let Ok(dest_meta) = std::fs::symlink_metadata(ext_dest) {
+        if is_reparse_point_meta(&dest_meta) {
+            remove_reparse_point(ext_dest, &dest_meta)?;
+        } else if dest_meta.is_dir() {
+            return Err(CoreError::InvalidInput(
+                "cannot overwrite existing directory with a file".into(),
+            ));
+        }
+    }
     clear_readonly_if_present(ext_dest);
     let mut reader = std::fs::File::open(ext_src)?;
     let mut writer = std::fs::OpenOptions::new()
@@ -407,12 +436,15 @@ fn transfer_single_file(
 
     let ext_target = to_extended_path(&target);
     if let Ok(existing_meta) = std::fs::symlink_metadata(&ext_target) {
-        if existing_meta.is_dir() {
+        if existing_meta.is_dir() && !is_reparse_point_meta(&existing_meta) {
             return Err(CoreError::InvalidInput(
                 "cannot overwrite existing directory with a file".into(),
             ));
         }
         clear_readonly_if_present(&ext_target);
+        if is_reparse_point_meta(&existing_meta) {
+            remove_reparse_point(&ext_target, &existing_meta)?;
+        }
     }
 
     if is_move {
@@ -484,8 +516,13 @@ fn transfer_directory_iterative(
         Ok(meta) => {
             if !meta.is_dir() {
                 if policy == ConflictPolicy::Overwrite {
-                    clear_readonly_if_present(&ext_target_root);
-                    if let Err(err) = std::fs::remove_file(&ext_target_root) {
+                    let remove_res = if is_reparse_point_meta(&meta) {
+                        remove_reparse_point(&ext_target_root, &meta)
+                    } else {
+                        clear_readonly_if_present(&ext_target_root);
+                        std::fs::remove_file(&ext_target_root)
+                    };
+                    if let Err(err) = remove_res {
                         report
                             .errors
                             .push((target_root.to_string_lossy().into_owned(), err.to_string()));
@@ -951,6 +988,41 @@ pub fn bulk_zip(
 
     let dest_path = Path::new(dest_trimmed);
     let ext_dest = to_extended_path(dest_path);
+
+    // Preflight: reject any source that matches dest_zip or contains dest_zip (or its parent)
+    // before creating directories or the temporary .tmp archive.
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') || is_drive_or_unc_root(trimmed) {
+            continue;
+        }
+        let src_path = Path::new(trimmed);
+        if is_exact_same_path(src_path, dest_path) {
+            report.errors.push((
+                raw.clone(),
+                "destination zip path cannot overwrite a source path".into(),
+            ));
+            continue;
+        }
+        let src_is_dir = std::fs::symlink_metadata(to_extended_path(src_path))
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if src_is_dir
+            && (is_same_or_descendant_dir(src_path, dest_path)
+                || dest_path
+                    .parent()
+                    .is_some_and(|p| !p.as_os_str().is_empty() && is_same_or_descendant_dir(src_path, p)))
+        {
+            report.errors.push((
+                raw.clone(),
+                "destination zip cannot reside inside a source directory".into(),
+            ));
+        }
+    }
+    if !report.errors.is_empty() {
+        return report;
+    }
+
     if let Some(parent) = dest_path.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(err) = std::fs::create_dir_all(to_extended_path(parent)) {
@@ -2851,5 +2923,100 @@ mod tests {
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
         assert!(!left_tmp, "partial .tmp zip file should be cleaned up on cancel");
+    }
+
+    #[test]
+    fn bulk_zip_rejects_dest_matching_source_or_inside_source_dir_without_touching_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_file = tmp.path().join("existing.zip");
+        std::fs::write(&src_file, b"original-archive-bytes").unwrap();
+
+        let same_report = bulk_zip(
+            &[src_file.to_string_lossy().into_owned()],
+            &src_file.to_string_lossy(),
+            &StructureMode::Flatten,
+            false,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(same_report.succeeded, 0);
+        assert_eq!(same_report.errors.len(), 1);
+        assert_eq!(std::fs::read(&src_file).unwrap(), b"original-archive-bytes");
+
+        let src_dir = tmp.path().join("work");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let payload = src_dir.join("data.txt");
+        std::fs::write(&payload, b"important").unwrap();
+        let nested_zip = src_dir.join("nested").join("out.zip");
+
+        let inside_report = bulk_zip(
+            &[src_dir.to_string_lossy().into_owned()],
+            &nested_zip.to_string_lossy(),
+            &StructureMode::Flatten,
+            true,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert_eq!(inside_report.succeeded, 0);
+        assert_eq!(inside_report.errors.len(), 1);
+        assert!(!nested_zip.exists());
+        assert!(!src_dir.join("nested").exists());
+        assert_eq!(std::fs::read(&payload).unwrap(), b"important");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bulk_transfer_overwrite_never_writes_through_symlink_or_junction_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target_dir = tmp.path().join("target_dir");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let secret = target_dir.join("secret.txt");
+        std::fs::write(&secret, b"untouched-secret").unwrap();
+
+        let src_dir = tmp.path().join("src");
+        let dest_dir = tmp.path().join("dest");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dest_dir).unwrap();
+        let replacement = src_dir.join("entry.txt");
+        std::fs::write(&replacement, b"overwritten-entry").unwrap();
+
+        // Case A: destination entry is a directory junction; overwriting with a file
+        // removes the junction link itself without touching target_dir/secret.txt.
+        let dest_entry = dest_dir.join("entry.txt");
+        create_test_junction(&dest_entry, &target_dir);
+        let report_junc = bulk_transfer(
+            &[replacement.to_string_lossy().into_owned()],
+            &dest_dir.to_string_lossy(),
+            false,
+            &StructureMode::Flatten,
+            ConflictPolicy::Overwrite,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(report_junc.errors.is_empty(), "{:?}", report_junc.errors);
+        assert_eq!(std::fs::read(&dest_entry).unwrap(), b"overwritten-entry");
+        assert_eq!(std::fs::read(&secret).unwrap(), b"untouched-secret");
+
+        // Case B: if file symlinks are permitted on this host, verify Overwrite removes
+        // the symlink entry instead of truncating/writing through to secret.txt.
+        let sym_dest_dir = tmp.path().join("sym_dest");
+        std::fs::create_dir_all(&sym_dest_dir).unwrap();
+        let sym_entry = sym_dest_dir.join("entry.txt");
+        if std::os::windows::fs::symlink_file(&secret, &sym_entry).is_ok() {
+            let report_sym = bulk_transfer(
+                &[replacement.to_string_lossy().into_owned()],
+                &sym_dest_dir.to_string_lossy(),
+                false,
+                &StructureMode::Flatten,
+                ConflictPolicy::Overwrite,
+                &ScanCancelToken::new(),
+                |_, _, _| {},
+            );
+            assert!(report_sym.errors.is_empty(), "{:?}", report_sym.errors);
+            let meta = std::fs::symlink_metadata(&sym_entry).unwrap();
+            assert!(!meta.file_type().is_symlink());
+            assert_eq!(std::fs::read(&sym_entry).unwrap(), b"overwritten-entry");
+            assert_eq!(std::fs::read(&secret).unwrap(), b"untouched-secret");
+        }
     }
 }

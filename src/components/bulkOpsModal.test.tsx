@@ -249,4 +249,52 @@ describe("Task 13: BulkOpsModal", () => {
     render(<StatusBar />);
     expect(screen.getByText(/archiving 2\/5/i)).toBeInTheDocument();
   });
+
+  it("preserves user form inputs across parent re-renders passing a fresh targets array", () => {
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <BulkOpsModal
+        mode="zip"
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        rootPath={SUMMARY.rootPath}
+        targets={[{ ...TARGET_1 }]}
+        onClose={onClose}
+      />,
+    );
+
+    const destInput = screen.getByLabelText(/destination \.zip file/i) as HTMLInputElement;
+    fireEvent.change(destInput, { target: { value: "D:\\Backups\\keep-me.zip" } });
+    fireEvent.click(screen.getByRole("radio", { name: /flatten/i }));
+    const deleteCheckbox = screen.getByRole("checkbox", {
+      name: /delete originals after verifying/i,
+    }) as HTMLInputElement;
+    fireEvent.click(deleteCheckbox);
+
+    // Re-render with a new array identity while modal remains open.
+    rerender(
+      <BulkOpsModal
+        mode="zip"
+        tabId={SUMMARY.scanId}
+        scanId={SUMMARY.scanId}
+        rootPath={SUMMARY.rootPath}
+        targets={[{ ...TARGET_1 }]}
+        onClose={onClose}
+      />,
+    );
+
+    expect((screen.getByLabelText(/destination \.zip file/i) as HTMLInputElement).value).toBe(
+      "D:\\Backups\\keep-me.zip",
+    );
+    expect((screen.getByRole("radio", { name: /flatten/i }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: /delete originals after verifying/i,
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+  });
 });
