@@ -17,6 +17,7 @@ import { AgeTab } from "./tabs/AgeTab";
 import { ChartsTab } from "./tabs/ChartsTab";
 import { DetailsTab } from "./tabs/DetailsTab";
 import { DevSweeperTab } from "./tabs/DevSweeperTab";
+import { DuplicatesTab } from "./tabs/DuplicatesTab";
 import { ExtensionsTab } from "./tabs/ExtensionsTab";
 import { FileViewTab } from "./tabs/FileViewTab";
 import { SearchTab } from "./tabs/SearchTab";
@@ -43,7 +44,7 @@ const VIEW_TABS: ViewTabMeta[] = [
   { id: "age", labelKey: "tab.age", Icon: Clock },
   { id: "users", labelKey: "tab.users", Icon: Users, upcomingTask: "Task 11" },
   { id: "search", labelKey: "tab.search", Icon: Search },
-  { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck, upcomingTask: "Task 12" },
+  { id: "duplicates", labelKey: "tab.duplicates", Icon: CopyCheck },
   { id: "devSweeper", labelKey: "tab.devSweeper", Icon: Sparkles },
   { id: "windowsBloat", labelKey: "tab.windowsBloat", Icon: HardDriveDownload, upcomingTask: "Task 14" },
 ];
@@ -119,6 +120,13 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
         />
       ) : activeView === "search" ? (
         <SearchTab
+          tabId={tabId}
+          scanId={scanId}
+          scopeNodeId={scopeNodeId}
+          rootId={rootId}
+        />
+      ) : activeView === "duplicates" ? (
+        <DuplicatesTab
           tabId={tabId}
           scanId={scanId}
           scopeNodeId={scopeNodeId}

@@ -4,15 +4,16 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
-    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap, delete_paths,
-    find_dev_artifacts, get_age_distribution as core_get_age_distribution,
+    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
+    deduplicate_hardlink_detailed, delete_paths, find_dev_artifacts, find_duplicates,
+    get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_tree_children as core_get_tree_children, list_drives, open_in_explorer, open_terminal_at,
-    scan_targets, search_nodes_with_preset, show_properties_dialog, AgeBucketDto, BatchOpReport,
-    ChartSliceDto, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto, DriveInfo,
-    ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto, PageResult, ScanCancelToken,
-    ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode, SortColumn, SortDir,
-    TopChildPreview, TreemapRectDto,
+    scan_targets, search_nodes_with_preset, show_properties_dialog, smart_select, AgeBucketDto,
+    BatchOpReport, ChartSliceDto, CoreError, CoreResult, DateField, DeleteMode, DevArtifactDto,
+    DriveInfo, DuplicateGroup, ExtensionBucketDto, FilterSpec, NodeFlags, NodeId, NodeRowDto,
+    PageResult, ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset,
+    SizeMode, SmartSelectRule, SortColumn, SortDir, TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -32,6 +33,7 @@ pub struct AppState {
     next_op_id: AtomicU64,
     scans: RwLock<HashMap<String, Arc<ScanEntry>>>,
     active_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
+    active_dup_scans: RwLock<HashMap<String, Arc<ScanCancelToken>>>,
 }
 
 impl AppState {
@@ -106,6 +108,31 @@ impl AppState {
         }
     }
 
+    fn register_active_dup_scan(&self, scan_id: String, token: Arc<ScanCancelToken>) {
+        if let Some(prev) = write_unpoison(&self.active_dup_scans).insert(scan_id, token) {
+            prev.cancel();
+        }
+    }
+
+    fn clear_active_dup_scan_if_same(&self, scan_id: &str, token: &Arc<ScanCancelToken>) {
+        let mut active = write_unpoison(&self.active_dup_scans);
+        let matches = active
+            .get(scan_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, token));
+        if matches {
+            active.remove(scan_id);
+        }
+    }
+
+    fn cancel_dup_scan_token(&self, scan_id: &str) -> bool {
+        if let Some(token) = read_unpoison(&self.active_dup_scans).get(scan_id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close_scan_entry(&self, scan_id: &str) -> bool {
         let cancelled = if let Some(token) = write_unpoison(&self.active_scans).remove(scan_id) {
             token.cancel();
@@ -113,8 +140,15 @@ impl AppState {
         } else {
             false
         };
+        let dup_cancelled =
+            if let Some(token) = write_unpoison(&self.active_dup_scans).remove(scan_id) {
+                token.cancel();
+                true
+            } else {
+                false
+            };
         let removed = write_unpoison(&self.scans).remove(scan_id).is_some();
-        cancelled || removed
+        cancelled || dup_cancelled || removed
     }
 }
 
@@ -136,6 +170,19 @@ impl Drop for ActiveScanGuard<'_> {
     fn drop(&mut self) {
         self.state
             .clear_active_scan_if_same(&self.scan_id, &self.token);
+    }
+}
+
+struct ActiveDupScanGuard<'a> {
+    state: &'a AppState,
+    scan_id: String,
+    token: Arc<ScanCancelToken>,
+}
+
+impl Drop for ActiveDupScanGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .clear_active_dup_scan_if_same(&self.scan_id, &self.token);
     }
 }
 
@@ -230,6 +277,41 @@ pub struct OpsProgressEvent {
 pub struct DeleteNodesResult {
     pub report: BatchOpReport,
     pub tombstoned_node_ids: Vec<u32>,
+    pub summary: ScanSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroupDto {
+    pub hash_hex: String,
+    pub file_size: u64,
+    pub wasted_bytes: u64,
+    pub node_ids: Vec<u32>,
+    pub paths: Vec<String>,
+    pub modified_secs: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateProgressEvent {
+    pub scan_id: String,
+    pub stage: u8,
+    pub processed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardlinkGroupRequest {
+    pub master_node_id: u32,
+    pub duplicate_node_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupHardlinkResult {
+    pub report: BatchOpReport,
+    pub deduped_node_ids: Vec<u32>,
     pub summary: ScanSummaryDto,
 }
 
@@ -1160,6 +1242,302 @@ pub async fn delete_nodes(
     Ok(DeleteNodesResult {
         report,
         tombstoned_node_ids,
+        summary,
+    })
+}
+
+#[tauri::command]
+pub async fn start_duplicate_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    scope_node_id: u32,
+    min_size: Option<u64>,
+) -> CoreResult<Vec<DuplicateGroupDto>> {
+    let entry = state.get_scan(&scan_id)?;
+    let cancel = Arc::new(ScanCancelToken::new());
+    state.register_active_dup_scan(scan_id.clone(), Arc::clone(&cancel));
+    let _guard = ActiveDupScanGuard {
+        state: &state,
+        scan_id: scan_id.clone(),
+        token: Arc::clone(&cancel),
+    };
+
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+    let worker_cancel = Arc::clone(&cancel);
+    let min_bytes = min_size.unwrap_or(1024 * 1024);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        let last_emit = Mutex::new((0u8, Instant::now() - PROGRESS_THROTTLE));
+        let groups = find_duplicates(
+            &store,
+            NodeId(scope_node_id),
+            min_bytes,
+            &worker_cancel,
+            |progress| {
+                let mut guard = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let (last_stage, last_at) = *guard;
+                let is_edge = progress.stage != last_stage
+                    || progress.processed <= 1
+                    || progress.processed >= progress.total;
+                if is_edge || last_at.elapsed() >= PROGRESS_THROTTLE {
+                    *guard = (progress.stage, Instant::now());
+                    let _ = worker_app.emit(
+                        "dup:progress",
+                        DuplicateProgressEvent {
+                            scan_id: worker_scan_id.clone(),
+                            stage: progress.stage,
+                            processed: progress.processed,
+                            total: progress.total,
+                        },
+                    );
+                }
+            },
+        )?;
+
+        let dtos = groups
+            .into_iter()
+            .map(|g| {
+                let wasted_bytes = g
+                    .file_size
+                    .saturating_mul(g.node_ids.len().saturating_sub(1) as u64);
+                let modified_secs = g
+                    .node_ids
+                    .iter()
+                    .map(|&id| {
+                        if id.is_some() && id.index() < store.len() {
+                            store.node(id).mtime_secs
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
+                let node_ids = g.node_ids.into_iter().map(|id| id.0).collect();
+                DuplicateGroupDto {
+                    hash_hex: g.hash_hex,
+                    file_size: g.file_size,
+                    wasted_bytes,
+                    node_ids,
+                    paths: g.paths,
+                    modified_secs,
+                }
+            })
+            .collect();
+        Ok(dtos)
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("duplicate scan task failed: {e}")))?
+}
+
+#[tauri::command]
+pub fn cancel_duplicate_scan(state: State<'_, AppState>, scan_id: String) -> bool {
+    state.cancel_dup_scan_token(&scan_id)
+}
+
+#[tauri::command]
+pub async fn smart_select_duplicates(
+    state: State<'_, AppState>,
+    scan_id: String,
+    groups: Vec<DuplicateGroupDto>,
+    rule: SmartSelectRule,
+) -> CoreResult<Vec<u32>> {
+    let entry = state.get_scan(&scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = read_unpoison(&entry.store);
+        let core_groups: Vec<DuplicateGroup> = groups
+            .into_iter()
+            .map(|g| DuplicateGroup {
+                hash_hex: g.hash_hex,
+                file_size: g.file_size,
+                node_ids: g.node_ids.into_iter().map(NodeId).collect(),
+                paths: g.paths,
+            })
+            .collect();
+        let selected = smart_select(&core_groups, &store, &rule);
+        Ok(selected.into_iter().map(|id| id.0).collect())
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("smart select task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn dedup_hardlink(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    groups: Vec<HardlinkGroupRequest>,
+) -> CoreResult<DedupHardlinkResult> {
+    let entry = state.get_scan(&scan_id)?;
+
+    struct ResolvedGroup {
+        master_path: String,
+        dups: Vec<(u32, String)>,
+    }
+
+    let mut pre_errors: Vec<(String, String)> = Vec::new();
+    let mut resolved_groups: Vec<ResolvedGroup> = Vec::new();
+    let mut total_dups: usize = 0;
+
+    {
+        let store = read_unpoison(&entry.store);
+        let mut seen_dup_ids: HashSet<u32> = HashSet::new();
+        for req in groups {
+            if req.duplicate_node_ids.is_empty() {
+                continue;
+            }
+            let master_id = NodeId(req.master_node_id);
+            if master_id.is_none() || master_id.index() >= store.len() {
+                pre_errors.push((
+                    format!("node:{}", req.master_node_id),
+                    "master node not found in scan store".into(),
+                ));
+                continue;
+            }
+            let master_node = store.node(master_id);
+            let master_path = store.node_path(master_id);
+            if !store.is_node_visible(master_id)
+                || master_node.is_dir()
+                || master_node.flags.intersects(NodeFlags::REPARSE | NodeFlags::SYMLINK)
+                || master_path.is_empty()
+            {
+                pre_errors.push((master_path, "master node is not a valid regular file".into()));
+                continue;
+            }
+
+            let mut dups = Vec::new();
+            for dup_raw in req.duplicate_node_ids {
+                if !seen_dup_ids.insert(dup_raw) {
+                    continue;
+                }
+                if dup_raw == req.master_node_id {
+                    pre_errors.push((
+                        master_path.clone(),
+                        "cannot hardlink a file to itself".into(),
+                    ));
+                    continue;
+                }
+                let dup_id = NodeId(dup_raw);
+                if dup_id.is_none() || dup_id.index() >= store.len() {
+                    pre_errors.push((
+                        format!("node:{dup_raw}"),
+                        "duplicate node not found in scan store".into(),
+                    ));
+                    continue;
+                }
+                let dup_node = store.node(dup_id);
+                let dup_path = store.node_path(dup_id);
+                if !store.is_node_visible(dup_id)
+                    || dup_node.is_dir()
+                    || dup_node.flags.intersects(NodeFlags::REPARSE | NodeFlags::SYMLINK)
+                    || dup_path.is_empty()
+                {
+                    pre_errors.push((dup_path, "duplicate node is not a valid regular file".into()));
+                    continue;
+                }
+                dups.push((dup_raw, dup_path));
+            }
+            total_dups += dups.len();
+            if !dups.is_empty() {
+                resolved_groups.push(ResolvedGroup { master_path, dups });
+            }
+        }
+    }
+
+    if resolved_groups.is_empty() {
+        let store = read_unpoison(&entry.store);
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        return Ok(DedupHardlinkResult {
+            report: BatchOpReport {
+                errors: pre_errors,
+                ..Default::default()
+            },
+            deduped_node_ids: Vec::new(),
+            summary: build_scan_summary(&scan_id, &store, &entry.targets, elapsed),
+        });
+    }
+
+    let op_id = state.alloc_op_id();
+    let worker_app = app.clone();
+    let worker_scan_id = scan_id.clone();
+
+    let (mut report, deduped_ids) = tauri::async_runtime::spawn_blocking(move || {
+        let mut combined = BatchOpReport::default();
+        let mut deduped: Vec<u32> = Vec::new();
+        let mut processed = 0usize;
+        let mut last_emit = Instant::now() - PROGRESS_THROTTLE;
+
+        for group in resolved_groups {
+            let paths: Vec<String> = group.dups.iter().map(|(_, p)| p.clone()).collect();
+            let outcome = deduplicate_hardlink_detailed(&group.master_path, &paths);
+            let succeeded_keys: HashSet<String> = outcome
+                .succeeded_paths
+                .iter()
+                .chain(outcome.already_linked_paths.iter())
+                .map(|p| normalize_path_key(p))
+                .collect();
+
+            for (dup_id, dup_path) in &group.dups {
+                if succeeded_keys.contains(&normalize_path_key(dup_path)) {
+                    deduped.push(*dup_id);
+                }
+            }
+
+            combined.succeeded += outcome.report.succeeded;
+            combined.freed_bytes = combined
+                .freed_bytes
+                .saturating_add(outcome.report.freed_bytes);
+            combined.bytes_processed = combined
+                .bytes_processed
+                .saturating_add(outcome.report.bytes_processed);
+            combined.errors.extend(outcome.report.errors);
+
+            processed += group.dups.len();
+            if processed >= total_dups || last_emit.elapsed() >= PROGRESS_THROTTLE {
+                last_emit = Instant::now();
+                let current_path = group
+                    .dups
+                    .last()
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default();
+                let _ = worker_app.emit(
+                    "ops:progress",
+                    OpsProgressEvent {
+                        op_id: op_id.clone(),
+                        operation: "hardlink".into(),
+                        scan_id: worker_scan_id.clone(),
+                        processed,
+                        total: total_dups,
+                        freed_bytes: combined.freed_bytes,
+                        current_path,
+                    },
+                );
+            }
+        }
+
+        (combined, deduped)
+    })
+    .await
+    .map_err(|e| CoreError::Other(format!("hardlink dedup task failed: {e}")))?;
+
+    if !pre_errors.is_empty() {
+        pre_errors.append(&mut report.errors);
+        report.errors = pre_errors;
+    }
+
+    let summary = {
+        let mut store = write_unpoison(&entry.store);
+        for &dup_id in &deduped_ids {
+            store.mark_hardlink_deduped(NodeId(dup_id));
+        }
+        let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
+        build_scan_summary(&scan_id, &store, &entry.targets, elapsed)
+    };
+
+    Ok(DedupHardlinkResult {
+        report,
+        deduped_node_ids: deduped_ids,
         summary,
     })
 }

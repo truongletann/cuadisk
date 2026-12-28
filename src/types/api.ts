@@ -217,3 +217,36 @@ export interface DeleteNodesResult {
   tombstonedNodeIds: number[];
   summary: ScanSummaryDto;
 }
+
+export interface DuplicateGroupDto {
+  hashHex: string;
+  fileSize: number;
+  wastedBytes: number;
+  nodeIds: number[];
+  paths: string[];
+  modifiedSecs: number[];
+}
+
+export interface DuplicateProgressEvent {
+  scanId: string;
+  stage: number;
+  processed: number;
+  total: number;
+}
+
+export type SmartSelectRule =
+  | { rule: "keepNewest" }
+  | { rule: "keepOldest" }
+  | { rule: "keepShortestPath" }
+  | { rule: "keepInFolder"; folder: string };
+
+export interface HardlinkGroupRequest {
+  masterNodeId: number;
+  duplicateNodeIds: number[];
+}
+
+export interface DedupHardlinkResult {
+  report: BatchOpReport;
+  dedupedNodeIds: number[];
+  summary: ScanSummaryDto;
+}

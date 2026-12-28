@@ -4,12 +4,16 @@ import type {
   AgeBucketDto,
   ChartSliceDto,
   DateField,
+  DedupHardlinkResult,
   DeleteMode,
   DeleteNodesResult,
   DevArtifactDto,
   DriveInfo,
+  DuplicateGroupDto,
+  DuplicateProgressEvent,
   ExtensionBucketDto,
   FilterSpec,
+  HardlinkGroupRequest,
   NodeRowDto,
   OpsProgressEvent,
   PageResult,
@@ -18,6 +22,7 @@ import type {
   ScanSummaryDto,
   SearchPreset,
   SizeMode,
+  SmartSelectRule,
   SortColumn,
   SortDir,
   TreemapRectDto,
@@ -162,6 +167,33 @@ export function getDevSweeperItems(params: {
   return invoke<DevArtifactDto[]>("get_dev_sweeper_items", params);
 }
 
+export function startDuplicateScan(params: {
+  scanId: string;
+  scopeNodeId: number;
+  minSize: number;
+}): Promise<DuplicateGroupDto[]> {
+  return invoke<DuplicateGroupDto[]>("start_duplicate_scan", params);
+}
+
+export function cancelDuplicateScan(scanId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_duplicate_scan", { scanId });
+}
+
+export function smartSelectDuplicates(params: {
+  scanId: string;
+  groups: DuplicateGroupDto[];
+  rule: SmartSelectRule;
+}): Promise<number[]> {
+  return invoke<number[]>("smart_select_duplicates", params);
+}
+
+export function dedupHardlink(params: {
+  scanId: string;
+  groups: HardlinkGroupRequest[];
+}): Promise<DedupHardlinkResult> {
+  return invoke<DedupHardlinkResult>("dedup_hardlink", params);
+}
+
 export function deleteNodes(params: {
   scanId: string;
   nodeIds: number[];
@@ -205,4 +237,10 @@ export function onOpsProgress(
   handler: (event: OpsProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<OpsProgressEvent>("ops:progress", (e) => handler(e.payload));
+}
+
+export function onDupProgress(
+  handler: (event: DuplicateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<DuplicateProgressEvent>("dup:progress", (e) => handler(e.payload));
 }

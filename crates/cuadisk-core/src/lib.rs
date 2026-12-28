@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 pub mod drives;
+pub mod duplicates;
 pub mod file_ops;
 pub mod filter;
 pub mod query;
@@ -9,6 +10,10 @@ pub mod store;
 pub mod sweeper;
 
 pub use drives::{list_drives, DriveInfo};
+pub use duplicates::{
+    deduplicate_hardlink, deduplicate_hardlink_detailed, find_duplicates, smart_select,
+    DuplicateGroup, DuplicateProgress, HardlinkBatchOutcome, SmartSelectRule,
+};
 pub use file_ops::{
     delete_paths, open_in_explorer, open_terminal_at, show_properties_dialog, BatchOpReport,
     DeleteMode,
