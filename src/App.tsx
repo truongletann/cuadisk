@@ -9,12 +9,14 @@ import {
   Layers,
   RotateCw,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Upload,
   X,
 } from "lucide-react";
 import appIconUrl from "./assets/app-icon.png";
+import { AboutModal, type AboutModalTab } from "./components/AboutModal";
 import { BottomTreemapDock } from "./components/BottomTreemapDock";
 import { DrivesMiniDock } from "./components/DrivesMiniDock";
 import { FolderTree } from "./components/FolderTree";
@@ -96,6 +98,7 @@ export default function App() {
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sshModalOpen, setSshModalOpen] = useState(false);
+  const [aboutModalTab, setAboutModalTab] = useState<AboutModalTab | null>(null);
   const [leftPaneWidth, setLeftPaneWidth] = useState(DEFAULT_LEFT_PANE_PX);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +466,9 @@ export default function App() {
         onClearFilter={(scanId) => void handleClearFilter(scanId)}
         onSshClick={() => setSshModalOpen(true)}
         onSettingsClick={() => setSettingsOpen(true)}
+        onAboutClick={(tab = "about") => setAboutModalTab(tab)}
+        onOpenSnapshot={() => void handleOpenSnapshot()}
+        onImportCsv={() => void handleImportCsv()}
         dropdownOpenSignal={dropdownOpenSignal}
         filterInputRef={filterInputRef}
       />
@@ -498,171 +504,50 @@ export default function App() {
 
       <main className="fluent-workspace">
         {!activeTab ? (
-          <div className="overview-shell">
-            <aside className="overview-rail">
-              <div className="overview-section-head">
-                <span>{t(locale, "overview.localDrives")}</span>
-                <span className="num">{drives.length}</span>
-              </div>
-
-              <div className="overview-rail-body">
-                {drives.length > 0 ? (
-                  drives.map((drive) => {
-                    const used = Math.max(0, drive.totalBytes - drive.freeBytes);
-                    const usedPct =
-                      drive.totalBytes > 0 ? Math.min(100, (used / drive.totalBytes) * 100) : 0;
-
-                    return (
-                      <button
-                        key={drive.root}
-                        type="button"
-                        className="fluent-drive-tile"
-                        onClick={() => {
-                          useAppStore.getState().setSelectedTargets([drive.root]);
-                          void handleScan([drive.root]);
-                        }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-2 font-semibold text-[13px]">
-                            <HardDrive size={15} style={{ color: "var(--accent)" }} />
-                            <span>{drive.root}</span>
-                            {drive.label && (
-                              <span
-                                className="font-normal overflow-hidden text-ellipsis whitespace-nowrap"
-                                style={{ color: "var(--text-secondary)" }}
-                              >
-                                {drive.label}
-                              </span>
-                            )}
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <span className="fluent-badge">{drive.fsType || "FS"}</span>
-                            {drive.mftEligible && (
-                              <span className="fluent-badge fluent-badge-accent">
-                                {t(locale, "badge.mftEligible")}
-                              </span>
-                            )}
-                          </span>
-                        </div>
-
-                        <div className="fluent-capacity-track">
-                          <div
-                            className="fluent-capacity-fill"
-                            data-level={capacityLevel(usedPct)}
-                            style={{ width: `${usedPct}%` }}
-                          />
-                        </div>
-
-                        <div
-                          className="flex items-center justify-between"
-                          style={{ fontSize: 11.5, color: "var(--text-secondary)" }}
-                        >
-                          <span className="num" style={{ textAlign: "left" }}>
-                            {t(locale, "overview.usedLabel", { used: formatBytes(used, unit) })}
-                          </span>
-                          <span className="num" style={{ color: "var(--text-muted)" }}>
-                            {t(locale, "toolbar.freeOf", {
-                              free: formatBytes(drive.freeBytes, unit),
-                              total: formatBytes(drive.totalBytes, unit),
-                            })}{" "}
-                            · {usedPct.toFixed(0)}%
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })
-                ) : (
-                  <div
-                    className="rounded px-3 py-4 text-xs"
-                    style={{
-                      background: "var(--bg-surface-alt)",
-                      border: "1px solid var(--border-subtle)",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    {t(locale, "empty.noDrives")}
-                  </div>
-                )}
-
-                <div
-                  className="mt-1 flex flex-col gap-2 pt-3"
-                  style={{ borderTop: "1px solid var(--border-subtle)" }}
-                >
-                  {drives.length > 1 && (
-                    <button
-                      type="button"
-                      className="fluent-btn fluent-btn-primary w-full"
-                      onClick={() => {
-                        const allRoots = drives.map((d) => d.root);
-                        useAppStore.getState().setSelectedTargets(allRoots);
-                        void handleScan(allRoots);
-                      }}
-                    >
-                      <Layers size={13} />
-                      {t(locale, "overview.scanAllDrives")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="fluent-btn w-full"
-                    onClick={() => void handlePickFolder()}
-                  >
-                    <FolderOpen size={13} />
-                    {t(locale, "action.browseFolder")}
-                  </button>
-                  <button
-                    type="button"
-                    className="fluent-btn w-full"
-                    onClick={() => setSshModalOpen(true)}
-                  >
-                    <Server size={13} style={{ color: "var(--accent-text)" }} />
-                    {t(locale, "ssh.modalTitle")}
-                  </button>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      className="fluent-btn w-full"
-                      onClick={() => void handleOpenSnapshot()}
-                      title={t(locale, "snapshot.open")}
-                    >
-                      <Camera size={12} />
-                      Snapshot
-                    </button>
-                    <button
-                      type="button"
-                      className="fluent-btn w-full"
-                      onClick={() => void handleImportCsv()}
-                      title={t(locale, "export.importCsv")}
-                    >
-                      <Upload size={12} />
-                      CSV
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </aside>
-
-            <section className="overview-deck">
-              <div className="overview-header">
-                <div className="flex items-center gap-3">
+          <div className="home-canvas">
+            <div className="home-stage">
+              {/* Top Identity & Quick Actions Header */}
+              <header className="home-hero">
+                <div className="flex items-center gap-3.5 min-w-0">
                   <img
                     src={appIconUrl}
                     alt=""
                     aria-hidden="true"
-                    width={40}
-                    height={40}
-                    style={{ width: 40, height: 40, borderRadius: 10, flexShrink: 0 }}
+                    width={46}
+                    height={46}
+                    style={{ width: 46, height: 46, borderRadius: 12, flexShrink: 0 }}
                   />
-                  <div>
-                    <h1 className="overview-title">cuadisk</h1>
-                    <p className="overview-subtitle">{t(locale, "overview.subtitle")}</p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <h1 className="home-title">cuadisk</h1>
+                      {isElevated ? (
+                        <span className="home-status-pill" data-state="ok">
+                          <ShieldCheck size={12} />
+                          {t(locale, "overview.adminReady")}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="home-status-pill"
+                          data-state="warn"
+                          onClick={() => void handleRelaunchAdmin()}
+                          title={t(locale, "action.relaunchAdmin")}
+                        >
+                          <ShieldAlert size={12} />
+                          {t(locale, "overview.elevateCta")}
+                        </button>
+                      )}
+                    </div>
+                    <p className="home-subtitle">{t(locale, "overview.subtitle")}</p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
                   {drives.length > 0 && (
                     <button
                       type="button"
                       className="fluent-btn fluent-btn-primary"
+                      style={{ height: 32, padding: "0 14px", fontSize: 12.5 }}
                       onClick={() => {
                         const firstTarget =
                           selectedTargets.length > 0 ? selectedTargets : [drives[0].root];
@@ -674,103 +559,294 @@ export default function App() {
                       <ArrowRight size={13} />
                     </button>
                   )}
-                </div>
-              </div>
-
-              <div className="overview-metrics-strip">
-                <div className="overview-metric">
-                  <div className="overview-metric-label">{t(locale, "overview.totalCapacity")}</div>
-                  <div className="overview-metric-val">{formatBytes(storageTotals.total, unit)}</div>
-                </div>
-                <div className="overview-metric">
-                  <div className="overview-metric-label">{t(locale, "overview.usedSpace")}</div>
-                  <div className="overview-metric-val" style={{ color: "var(--accent-text)" }}>
-                    {formatBytes(storageTotals.used, unit)}
-                  </div>
-                </div>
-                <div className="overview-metric">
-                  <div className="overview-metric-label">{t(locale, "overview.freeSpace")}</div>
-                  <div className="overview-metric-val" style={{ color: "var(--status-ok-text)" }}>
-                    {formatBytes(storageTotals.free, unit)}
-                  </div>
-                </div>
-                <div className="overview-metric">
-                  <div className="overview-metric-label">{t(locale, "overview.scanEngine")}</div>
-                  <div
-                    className="overview-metric-val"
-                    style={{
-                      color: isElevated ? "var(--status-ok-text)" : "var(--status-warn-text)",
-                    }}
+                  <button
+                    type="button"
+                    className="fluent-btn"
+                    style={{ height: 32, padding: "0 12px" }}
+                    onClick={() => void handlePickFolder()}
                   >
-                    {isElevated ? "NTFS MFT" : "Win32 · MFT"}
-                  </div>
+                    <FolderOpen size={13} />
+                    {t(locale, "action.browseFolder")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fluent-btn"
+                    style={{ height: 32, padding: "0 12px" }}
+                    onClick={() => setSshModalOpen(true)}
+                  >
+                    <Server size={13} style={{ color: "var(--accent-text)" }} />
+                    {t(locale, "ssh.connectNav")}
+                  </button>
                 </div>
-              </div>
+              </header>
 
-              <div className="overview-content">
-                {drives.length > 0 && storageTotals.total > 0 && (
-                  <div className="overview-storage-bar-card">
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="text-[11px] font-bold uppercase tracking-wider"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {t(locale, "overview.title")}
-                      </span>
-                      <span className="num text-xs font-semibold" style={{ color: "var(--accent-text)" }}>
-                        {storageTotals.usedPct.toFixed(1)}% ·{" "}
-                        {formatBytes(storageTotals.used, unit)} / {formatBytes(storageTotals.total, unit)}
-                      </span>
-                    </div>
-                    <div className="overview-segmented-bar">
-                      {drives.map((d, idx) => {
-                        const used = Math.max(0, d.totalBytes - d.freeBytes);
-                        const segPct = (used / storageTotals.total) * 100;
-                        const colors = ["#38bdf8", "#818cf8", "#34d399", "#f59e0b", "#fb7185"];
+              {/* Primary Asymmetric Deck: Local Volumes + Visual Storage Ring */}
+              <div className="home-grid">
+                <section className="home-panel">
+                  <div className="home-panel-head">
+                    <span className="home-panel-title">{t(locale, "overview.volumesTitle")}</span>
+                    <span className="num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {drives.length} {drives.length === 1 ? "volume" : "volumes"}
+                    </span>
+                  </div>
+
+                  <div className="home-volumes-list">
+                    {drives.length > 0 ? (
+                      drives.map((drive, idx) => {
+                        const used = Math.max(0, drive.totalBytes - drive.freeBytes);
+                        const usedPct =
+                          drive.totalBytes > 0 ? Math.min(100, (used / drive.totalBytes) * 100) : 0;
+                        const drivePalette = ["#2563eb", "#06b6d4", "#10b981", "#f59e0b", "#8b5cf6"];
+                        const accentColor = drivePalette[idx % drivePalette.length];
+
                         return (
-                          <div
-                            key={d.root}
-                            title={`${d.root} ${d.label ?? ""}: ${formatBytes(used, unit)}`}
-                            style={{
-                              width: `${Math.max(segPct, 0.5)}%`,
-                              background: colors[idx % colors.length],
-                              borderRadius: 4,
+                          <button
+                            key={drive.root}
+                            type="button"
+                            className="home-volume-row"
+                            onClick={() => {
+                              useAppStore.getState().setSelectedTargets([drive.root]);
+                              void handleScan([drive.root]);
                             }}
-                          />
-                        );
-                      })}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-4 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                      {drives.map((d, idx) => {
-                        const used = Math.max(0, d.totalBytes - d.freeBytes);
-                        const colors = ["#38bdf8", "#818cf8", "#34d399", "#f59e0b", "#fb7185"];
-                        return (
-                          <span key={d.root} className="inline-flex items-center gap-1.5 num">
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: 2,
-                                background: colors[idx % colors.length],
-                                display: "inline-block",
-                              }}
-                            />
-                            {d.root} {formatBytes(used, unit)}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className="home-volume-icon"
+                                  style={{ background: `${accentColor}1a`, color: accentColor }}
+                                >
+                                  <HardDrive size={15} />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-[13.5px]">{drive.root}</span>
+                                    {drive.label && (
+                                      <span
+                                        className="text-[12.5px] truncate"
+                                        style={{ color: "var(--text-secondary)" }}
+                                      >
+                                        {drive.label}
+                                      </span>
+                                    )}
+                                    <span className="fluent-badge">{drive.fsType || "FS"}</span>
+                                    {drive.mftEligible && (
+                                      <span className="fluent-badge fluent-badge-accent">
+                                        {t(locale, "badge.mftEligible")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className="num text-[11.5px] mt-0.5"
+                                    style={{ color: "var(--text-muted)", textAlign: "left" }}
+                                  >
+                                    {formatBytes(used, unit)} used ·{" "}
+                                    <strong style={{ color: "var(--text-primary)", fontWeight: 600 }}>
+                                      {formatBytes(drive.freeBytes, unit)} free
+                                    </strong>{" "}
+                                    / {formatBytes(drive.totalBytes, unit)}
+                                  </div>
+                                </div>
+                              </div>
 
-                <div>
-                  <div
-                    className="mb-2.5 text-[11px] font-bold uppercase tracking-wider"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {t(locale, "overview.quickTools")}
+                              <div className="flex items-center gap-3 shrink-0">
+                                <span className="num text-[13px] font-bold">
+                                  {usedPct.toFixed(0)}%
+                                </span>
+                                <span className="home-volume-cta">
+                                  {t(locale, "overview.scanDriveCta")} <ArrowRight size={12} />
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="home-volume-track">
+                              <div
+                                className="home-volume-fill"
+                                data-level={capacityLevel(usedPct)}
+                                style={{
+                                  width: `${Math.max(usedPct, 1.2)}%`,
+                                  background:
+                                    usedPct >= 90
+                                      ? "var(--status-danger)"
+                                      : usedPct >= 75
+                                        ? "var(--status-warn)"
+                                        : accentColor,
+                                }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="px-4 py-6 text-xs" style={{ color: "var(--text-muted)" }}>
+                        {t(locale, "empty.noDrives")}
+                      </div>
+                    )}
                   </div>
-                  <div className="overview-workbench-list">
+
+                  <div className="home-panel-footer">
+                    {drives.length > 1 && (
+                      <button
+                        type="button"
+                        className="fluent-btn fluent-btn-accent-soft"
+                        onClick={() => {
+                          const allRoots = drives.map((d) => d.root);
+                          useAppStore.getState().setSelectedTargets(allRoots);
+                          void handleScan(allRoots);
+                        }}
+                      >
+                        <Layers size={12} />
+                        {t(locale, "overview.scanAllDrives")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="fluent-btn"
+                      onClick={() => void handleOpenSnapshot()}
+                      title={t(locale, "snapshot.open")}
+                    >
+                      <Camera size={12} />
+                      {t(locale, "snapshot.open")}
+                    </button>
+                    <button
+                      type="button"
+                      className="fluent-btn"
+                      onClick={() => void handleImportCsv()}
+                      title={t(locale, "export.importCsv")}
+                    >
+                      <Upload size={12} />
+                      {t(locale, "export.importCsv")}
+                    </button>
+                  </div>
+                </section>
+
+                {/* Visual Storage Allocation Ring */}
+                <section className="home-panel home-ring-panel">
+                  <div className="home-panel-head">
+                    <span className="home-panel-title">{t(locale, "overview.storageHealth")}</span>
+                    <span className="num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {formatBytes(storageTotals.total, unit)}
+                    </span>
+                  </div>
+
+                  <div className="home-ring-body">
+                    {(() => {
+                      const radius = 64;
+                      const circumference = 2 * Math.PI * radius;
+                      const drivePalette = ["#2563eb", "#06b6d4", "#10b981", "#f59e0b", "#8b5cf6"];
+                      let offsetAcc = 0;
+                      const segments = drives.map((d, idx) => {
+                        const used = Math.max(0, d.totalBytes - d.freeBytes);
+                        const frac = storageTotals.total > 0 ? used / storageTotals.total : 0;
+                        const length = Math.max(0, frac * circumference);
+                        const seg = {
+                          root: d.root,
+                          used,
+                          color: drivePalette[idx % drivePalette.length],
+                          length,
+                          offset: offsetAcc,
+                        };
+                        offsetAcc += length;
+                        return seg;
+                      });
+
+                      return (
+                        <>
+                          <div className="home-ring-svg-wrap">
+                            <svg
+                              width={160}
+                              height={160}
+                              viewBox="0 0 160 160"
+                              aria-label={t(locale, "overview.storageHealth")}
+                            >
+                              <circle
+                                cx={80}
+                                cy={80}
+                                r={radius}
+                                fill="none"
+                                stroke="var(--bg-input)"
+                                strokeWidth={14}
+                              />
+                              {segments.map((seg) =>
+                                seg.length > 0.5 ? (
+                                  <circle
+                                    key={seg.root}
+                                    cx={80}
+                                    cy={80}
+                                    r={radius}
+                                    fill="none"
+                                    stroke={seg.color}
+                                    strokeWidth={14}
+                                    strokeLinecap="butt"
+                                    strokeDasharray={`${Math.max(0, seg.length - 1.5)} ${circumference}`}
+                                    strokeDashoffset={-seg.offset}
+                                    transform="rotate(-90 80 80)"
+                                  />
+                                ) : null,
+                              )}
+                            </svg>
+                            <div className="home-ring-center">
+                              <span className="num text-[22px] font-bold leading-none">
+                                {storageTotals.usedPct.toFixed(1)}%
+                              </span>
+                              <span className="text-[10.5px] mt-1" style={{ color: "var(--text-muted)" }}>
+                                {t(locale, "overview.usedSpace")}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="home-ring-stats">
+                            <div className="home-ring-stat">
+                              <span className="text-[10.5px] uppercase tracking-wider font-semibold" style={{ color: "var(--text-muted)" }}>
+                                {t(locale, "overview.usedSpace")}
+                              </span>
+                              <span className="num text-[15px] font-bold" style={{ color: "var(--accent-text)", textAlign: "left" }}>
+                                {formatBytes(storageTotals.used, unit)}
+                              </span>
+                            </div>
+                            <div className="home-ring-stat">
+                              <span className="text-[10.5px] uppercase tracking-wider font-semibold" style={{ color: "var(--text-muted)" }}>
+                                {t(locale, "overview.freeSpace")}
+                              </span>
+                              <span className="num text-[15px] font-bold" style={{ color: "var(--status-ok-text)", textAlign: "left" }}>
+                                {formatBytes(storageTotals.free, unit)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {segments.length > 0 && (
+                            <div className="home-ring-legend">
+                              {segments.map((seg) => (
+                                <span key={seg.root} className="inline-flex items-center gap-1.5 text-[11.5px] num">
+                                  <span
+                                    style={{
+                                      width: 8,
+                                      height: 8,
+                                      borderRadius: 999,
+                                      background: seg.color,
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                  <span style={{ color: "var(--text-secondary)" }}>{seg.root}</span>
+                                  <strong style={{ fontWeight: 600 }}>{formatBytes(seg.used, unit)}</strong>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                </section>
+              </div>
+
+              {/* Lower Balanced Command Deck: Quick Tools + Safety & Shortcuts */}
+              <div className="home-grid">
+                <section className="home-panel">
+                  <div className="home-panel-head">
+                    <span className="home-panel-title">{t(locale, "overview.quickTools")}</span>
+                  </div>
+
+                  <div className="overview-workbench-list" style={{ border: "none", borderRadius: 0 }}>
                     <button
                       type="button"
                       className="overview-workbench-row"
@@ -891,80 +967,62 @@ export default function App() {
                       </span>
                     </button>
                   </div>
-                </div>
+                </section>
 
-                <div className="overview-bottom-split">
-                  <div className="overview-info-panel">
-                    <div
-                      className="text-[11px] font-bold uppercase tracking-wider"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {t(locale, "overview.workflowTitle")}
-                    </div>
-                    <p className="m-0 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                      {t(locale, "overview.workflowSunburst")}
-                    </p>
-                    <p className="m-0 text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                      {t(locale, "overview.workflowCollector")}
-                    </p>
+                <section className="home-panel">
+                  <div className="home-panel-head">
+                    <span className="home-panel-title">{t(locale, "overview.safetyAndKeys")}</span>
                   </div>
 
-                  <div className="overview-info-panel">
-                    <div
-                      className="text-[11px] font-bold uppercase tracking-wider"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {t(locale, "overview.shortcutsTitle")}
+                  <div className="p-3.5 flex flex-col gap-3">
+                    <div className="flex flex-col gap-1.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="safety-dot" data-tier="safe" />
+                        {t(locale, "safety.safe")}
+                      </span>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="safety-dot" data-tier="caution" />
+                        {t(locale, "safety.caution")}
+                      </span>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="safety-dot" data-tier="system" />
+                        {t(locale, "safety.system")}
+                      </span>
                     </div>
-                    <div className="flex flex-col gap-2">
+
+                    <div
+                      className="grid grid-cols-2 gap-x-4 gap-y-2 pt-3"
+                      style={{ borderTop: "1px solid var(--border-subtle)" }}
+                    >
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.filter")}</span>
-                        <kbd className="fluent-kbd">Ctrl + F</kbd>
+                        <span className="truncate">{t(locale, "overview.shortcut.filter")}</span>
+                        <kbd className="fluent-kbd">Ctrl+F</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.upParent")}</span>
-                        <kbd className="fluent-kbd">Alt + ↑</kbd>
+                        <span className="truncate">{t(locale, "overview.shortcut.upParent")}</span>
+                        <kbd className="fluent-kbd">Alt+↑</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.rescan")}</span>
+                        <span className="truncate">{t(locale, "overview.shortcut.rescan")}</span>
                         <kbd className="fluent-kbd">F5</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.settings")}</span>
-                        <kbd className="fluent-kbd">Ctrl + ,</kbd>
+                        <span className="truncate">{t(locale, "overview.shortcut.settings")}</span>
+                        <kbd className="fluent-kbd">Ctrl+,</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.recycle")}</span>
+                        <span className="truncate">{t(locale, "overview.shortcut.recycle")}</span>
                         <kbd className="fluent-kbd">Del</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span>{t(locale, "overview.shortcut.permanent")}</span>
-                        <kbd className="fluent-kbd">Shift + Del</kbd>
+                        <span className="truncate">{t(locale, "overview.shortcut.permanent")}</span>
+                        <kbd className="fluent-kbd">Shift+Del</kbd>
                       </div>
                     </div>
                   </div>
-                </div>
-
-                <div className="overview-safety-legend">
-                  <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: "var(--text-primary)" }}>
-                    <ShieldCheck size={14} style={{ color: "var(--accent)" }} />
-                    {t(locale, "safety.heading")}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="safety-dot" data-tier="safe" />
-                    {t(locale, "safety.safe")}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="safety-dot" data-tier="caution" />
-                    {t(locale, "safety.caution")}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="safety-dot" data-tier="system" />
-                    {t(locale, "safety.system")}
-                  </span>
-                </div>
+                </section>
               </div>
-            </section>
+            </div>
           </div>
         ) : activeTab.status === "scanning" ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 py-8">
@@ -1203,6 +1261,13 @@ export default function App() {
       <StatusBar onClearFilter={(scanId) => void handleClearFilter(scanId)} />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <AboutModal
+        open={aboutModalTab !== null}
+        initialTab={aboutModalTab ?? "about"}
+        onClose={() => setAboutModalTab(null)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
       <SshConnectModal
         open={sshModalOpen}

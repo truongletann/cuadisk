@@ -14,9 +14,14 @@ import {
   FolderOpen,
   GitCompare,
   HardDrive,
+  Info,
+  Keyboard,
+  Layers,
+  LogOut,
   Menu,
   Moon,
   Play,
+  RefreshCw,
   RotateCw,
   Save,
   Server,
@@ -64,6 +69,9 @@ export interface ToolbarProps {
   onSnapshotClick?: () => void;
   onSshClick?: () => void;
   onSettingsClick?: () => void;
+  onAboutClick?: (tab?: "about" | "shortcuts" | "updates") => void;
+  onOpenSnapshot?: () => void;
+  onImportCsv?: () => void;
   dropdownOpenSignal?: number;
   filterInputRef?: RefObject<HTMLInputElement | null>;
 }
@@ -86,6 +94,9 @@ export function Toolbar({
   onSnapshotClick,
   onSshClick,
   onSettingsClick,
+  onAboutClick,
+  onOpenSnapshot,
+  onImportCsv,
   dropdownOpenSignal = 0,
   filterInputRef,
 }: ToolbarProps) {
@@ -107,6 +118,9 @@ export function Toolbar({
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const appMenuRef = useRef<HTMLDivElement>(null);
 
   const [advOpen, setAdvOpen] = useState(false);
   const [minSizeText, setMinSizeText] = useState("");
@@ -188,6 +202,26 @@ export function Toolbar({
       setDropdownOpen(true);
     }
   }, [dropdownOpenSignal]);
+
+  useEffect(() => {
+    if (!appMenuOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (appMenuRef.current && !appMenuRef.current.contains(e.target as Node)) {
+        setAppMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setAppMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [appMenuOpen]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -525,15 +559,208 @@ export function Toolbar({
           userSelect: "none",
         }}
       />
-      <button
-        type="button"
-        className="fluent-btn fluent-btn-icon fluent-title-icon"
-        title={t(locale, "toolbar.settingsHook")}
-        aria-label="Menu"
-        onClick={() => onSettingsClick?.()}
-      >
-        <Menu size={15} />
-      </button>
+      <div className="relative" ref={appMenuRef}>
+        <button
+          type="button"
+          className="fluent-btn fluent-btn-icon fluent-title-icon"
+          title={t(locale, "menu.appMenu")}
+          aria-label="Menu"
+          aria-haspopup="menu"
+          aria-expanded={appMenuOpen}
+          onClick={() => setAppMenuOpen((open) => !open)}
+        >
+          <Menu size={15} />
+        </button>
+
+        {appMenuOpen && (
+          <div
+            className="fluent-popover"
+            role="menu"
+            aria-label={t(locale, "menu.appMenu")}
+            style={{ width: 256, left: 0, right: "auto", padding: 5 }}
+          >
+            <div className="fluent-menu-section-label">{t(locale, "menu.scanSection")}</div>
+            {drives.length > 0 && (
+              <button
+                type="button"
+                role="menuitem"
+                className="fluent-menu-item"
+                onClick={() => {
+                  setAppMenuOpen(false);
+                  const allRoots = drives.map((d) => d.root);
+                  useAppStore.getState().setSelectedTargets(allRoots);
+                  onScan(allRoots);
+                }}
+              >
+                <Layers size={13} style={{ color: "var(--accent-text)" }} />
+                <span>{t(locale, "overview.scanAllDrives")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onPickFolder();
+              }}
+            >
+              <FolderOpen size={13} />
+              <span>{t(locale, "action.browseFolder")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onSshClick?.();
+              }}
+            >
+              <Server size={13} style={{ color: "var(--accent-text)" }} />
+              <span>{t(locale, "ssh.modalTitle")}</span>
+            </button>
+
+            <div className="fluent-menu-sep" role="separator" />
+            <div className="fluent-menu-section-label">{t(locale, "menu.dataSection")}</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                if (onOpenSnapshot) {
+                  onOpenSnapshot();
+                } else {
+                  void handleOpenSnapshot();
+                }
+              }}
+            >
+              <Camera size={13} />
+              <span>{t(locale, "snapshot.open")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                if (onImportCsv) {
+                  onImportCsv();
+                } else {
+                  void handleImportCsv();
+                }
+              }}
+            >
+              <Upload size={13} />
+              <span>{t(locale, "export.importCsv")}</span>
+            </button>
+
+            <div className="fluent-menu-sep" role="separator" />
+            <div className="fluent-menu-section-label">{t(locale, "menu.preferencesSection")}</div>
+            {isElevated ? (
+              <button type="button" role="menuitem" className="fluent-menu-item" disabled>
+                <ShieldCheck size={13} style={{ color: "var(--status-ok-text)" }} />
+                <span>{t(locale, "menu.alreadyAdmin")}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                className="fluent-menu-item"
+                onClick={() => {
+                  setAppMenuOpen(false);
+                  onRelaunchAdmin();
+                }}
+              >
+                <ShieldAlert size={13} style={{ color: "var(--status-warn-text)" }} />
+                <span>{t(locale, "action.relaunchAdmin")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                toggleTheme();
+              }}
+            >
+              {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+              <span>
+                {theme === "dark" ? t(locale, "action.themeLight") : t(locale, "action.themeDark")}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onSettingsClick?.();
+              }}
+            >
+              <Settings size={13} />
+              <span>{t(locale, "action.settings")}</span>
+              <span className="fluent-menu-shortcut">Ctrl+,</span>
+            </button>
+
+            <div className="fluent-menu-sep" role="separator" />
+            <div className="fluent-menu-section-label">{t(locale, "menu.helpSection")}</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onAboutClick?.("shortcuts");
+              }}
+            >
+              <Keyboard size={13} />
+              <span>{t(locale, "menu.shortcuts")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onAboutClick?.("updates");
+              }}
+            >
+              <RefreshCw size={13} />
+              <span>{t(locale, "menu.checkUpdates")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item"
+              onClick={() => {
+                setAppMenuOpen(false);
+                onAboutClick?.("about");
+              }}
+            >
+              <Info size={13} />
+              <span>{t(locale, "menu.about")}</span>
+            </button>
+
+            <div className="fluent-menu-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="fluent-menu-item fluent-menu-item-danger"
+              onClick={() => {
+                setAppMenuOpen(false);
+                handleWinClose();
+              }}
+            >
+              <LogOut size={13} />
+              <span>{t(locale, "menu.exit")}</span>
+              <span className="fluent-menu-shortcut">Alt+F4</span>
+            </button>
+          </div>
+        )}
+      </div>
 
       <div className="relative" ref={dropdownRef}>
         <button
