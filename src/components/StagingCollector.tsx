@@ -63,7 +63,22 @@ export function StagingCollector() {
   const [busy, setBusy] = useState(false);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
 
+  const tabs = useAppStore((s) => s.tabs);
   const analysis = useMemo(() => analyzeStagedItems(stagedItems), [stagedItems]);
+  const { hasSshItems, hasLockedSshItems } = useMemo(() => {
+    let ssh = false;
+    let locked = false;
+    for (const item of stagedItems) {
+      const tab = tabs.find((tb) => tb.scanId === item.scanId);
+      if (tab && (tab.mode === "ssh" || tab.isSsh)) {
+        ssh = true;
+        if (tab.sshReadOnly ?? true) {
+          locked = true;
+        }
+      }
+    }
+    return { hasSshItems: ssh, hasLockedSshItems: locked };
+  }, [stagedItems, tabs]);
 
   // Close the Review drawer on Esc (unless permanent confirm modal is open)
   useEffect(() => {
@@ -325,20 +340,22 @@ export function StagingCollector() {
                   >
                     {formatBytes(item.bytes, unit)}
                   </span>
-                  <button
-                    type="button"
-                    className="fluent-btn fluent-btn-icon"
-                    style={{ width: 22, height: 22 }}
-                    title={t(locale, "collector.openLocation")}
-                    aria-label={t(locale, "collector.openLocation")}
-                    onClick={() => {
-                      if (isTauriRuntime()) {
-                        void openExplorer(item.path);
-                      }
-                    }}
-                  >
-                    <FolderOpen size={11} />
-                  </button>
+                  {!item.path.startsWith("/") && (
+                    <button
+                      type="button"
+                      className="fluent-btn fluent-btn-icon"
+                      style={{ width: 22, height: 22 }}
+                      title={t(locale, "collector.openLocation")}
+                      aria-label={t(locale, "collector.openLocation")}
+                      onClick={() => {
+                        if (isTauriRuntime()) {
+                          void openExplorer(item.path);
+                        }
+                      }}
+                    >
+                      <FolderOpen size={11} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="fluent-tab-close"
@@ -418,24 +435,29 @@ export function StagingCollector() {
               {t(locale, "collector.clear")}
             </button>
 
-            <button
-              type="button"
-              className="fluent-btn fluent-btn-primary"
-              style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
-              disabled={busy || analysis.deletableItems.length === 0}
-              onClick={() => void runBatchDelete("recycleBin")}
-            >
-              <Trash2 size={12} />
-              {t(locale, "collector.recycleAll", { count: analysis.deletableItems.length })}
-            </button>
+            {!hasSshItems && (
+              <>
+                <button
+                  type="button"
+                  className="fluent-btn fluent-btn-primary"
+                  style={{ height: 24, padding: "0 10px", fontSize: 11.5 }}
+                  disabled={busy || analysis.deletableItems.length === 0}
+                  onClick={() => void runBatchDelete("recycleBin")}
+                >
+                  <Trash2 size={12} />
+                  {t(locale, "collector.recycleAll", { count: analysis.deletableItems.length })}
+                </button>
 
-            <span className="fluent-divider" style={{ height: 14 }} />
+                <span className="fluent-divider" style={{ height: 14 }} />
+              </>
+            )}
 
             <button
               type="button"
               className="fluent-btn fluent-btn-danger"
               style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
-              disabled={busy || analysis.deletableItems.length === 0}
+              disabled={busy || analysis.deletableItems.length === 0 || hasLockedSshItems}
+              title={hasLockedSshItems ? t(locale, "ssh.unlockToDeleteHint") : undefined}
               onClick={() => setConfirmPermanent(true)}
             >
               {t(locale, "collector.permanentAll")}

@@ -70,9 +70,11 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
-  const dataVersion = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.dataVersion ?? 0,
-  );
+  const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
+  const dataVersion = tabMeta?.dataVersion ?? 0;
+  const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
+  const isSshLocked = isSshTab && Boolean(tabMeta?.sshReadOnly ?? true);
+  const isSnapshotTab = Boolean(tabMeta?.isSnapshot);
 
   const [minStaleDays, setMinStaleDays] = useState(0);
   const [category, setCategory] = useState<CategoryKey>("all");
@@ -303,20 +305,24 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
           ))}
         </div>
 
-        <span className="fluent-status-sep" />
+        {!isSshTab && (
+          <>
+            <span className="fluent-status-sep" />
 
-        <label
-          className="flex items-center gap-1.5 text-[11px] cursor-pointer"
-          style={{ color: "var(--text-secondary)" }}
-        >
-          <input
-            type="checkbox"
-            checked={includeGlobalCaches}
-            onChange={(e) => setIncludeGlobalCaches(e.target.checked)}
-            style={{ accentColor: "var(--accent)", margin: 0 }}
-          />
-          {t(locale, "sweeper.includeGlobal")}
-        </label>
+            <label
+              className="flex items-center gap-1.5 text-[11px] cursor-pointer"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <input
+                type="checkbox"
+                checked={includeGlobalCaches}
+                onChange={(e) => setIncludeGlobalCaches(e.target.checked)}
+                style={{ accentColor: "var(--accent)", margin: 0 }}
+              />
+              {t(locale, "sweeper.includeGlobal")}
+            </label>
+          </>
+        )}
 
         <button
           type="button"
@@ -370,21 +376,24 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
         </span>
 
         <div className="flex items-center gap-1.5 ml-auto">
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedItems.length === 0 || deleting}
-            onClick={() => void runDelete(selectedItems, "recycleBin")}
-          >
-            <Trash2 size={11} />
-            {t(locale, "ctx.recycleBin")}
-          </button>
+          {!isSshTab && (
+            <button
+              type="button"
+              className="fluent-btn"
+              style={{ height: 22, fontSize: 11 }}
+              disabled={selectedItems.length === 0 || deleting || isSnapshotTab}
+              onClick={() => void runDelete(selectedItems, "recycleBin")}
+            >
+              <Trash2 size={11} />
+              {t(locale, "ctx.recycleBin")}
+            </button>
+          )}
           <button
             type="button"
             className="fluent-btn fluent-btn-danger"
             style={{ height: 22, fontSize: 11 }}
-            disabled={selectedItems.length === 0 || deleting}
+            disabled={selectedItems.length === 0 || deleting || isSshLocked || isSnapshotTab}
+            title={isSshLocked ? t(locale, "ssh.unlockToDeleteHint") : undefined}
             onClick={() => setPendingPermanent(selectedItems)}
           >
             <Trash2 size={11} />
@@ -473,20 +482,22 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
                         <span className="num font-semibold shrink-0" style={{ minWidth: 74 }}>
                           {formatBytes(bytes, unit)}
                         </span>
-                        <button
-                          type="button"
-                          className="fluent-btn fluent-btn-icon"
-                          style={{ width: 22, height: 22 }}
-                          title={t(locale, "ctx.openExplorer")}
-                          aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
-                          onClick={() => {
-                            openExplorer(item.artifactPath).catch((err) => {
-                              useAppStore.getState().setToastError(String(err));
-                            });
-                          }}
-                        >
-                          <FolderOpen size={11} />
-                        </button>
+                        {!isSshTab && (
+                          <button
+                            type="button"
+                            className="fluent-btn fluent-btn-icon"
+                            style={{ width: 22, height: 22 }}
+                            title={t(locale, "ctx.openExplorer")}
+                            aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
+                            onClick={() => {
+                              openExplorer(item.artifactPath).catch((err) => {
+                                useAppStore.getState().setToastError(String(err));
+                              });
+                            }}
+                          >
+                            <FolderOpen size={11} />
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -497,7 +508,7 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
         </div>
 
         {/* Collapsible Global Dev Caches section (unchecked by default) */}
-        {includeGlobalCaches && (
+        {!isSshTab && includeGlobalCaches && (
           <div className="fluent-sweeper-card">
             <button
               type="button"
@@ -560,20 +571,22 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
                         <span className="num font-semibold shrink-0" style={{ minWidth: 74 }}>
                           {formatBytes(bytes, unit)}
                         </span>
-                        <button
-                          type="button"
-                          className="fluent-btn fluent-btn-icon"
-                          style={{ width: 22, height: 22 }}
-                          title={t(locale, "ctx.openExplorer")}
-                          aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
-                          onClick={() => {
-                            openExplorer(item.artifactPath).catch((err) => {
-                              useAppStore.getState().setToastError(String(err));
-                            });
-                          }}
-                        >
-                          <FolderOpen size={11} />
-                        </button>
+                        {!isSshTab && (
+                          <button
+                            type="button"
+                            className="fluent-btn fluent-btn-icon"
+                            style={{ width: 22, height: 22 }}
+                            title={t(locale, "ctx.openExplorer")}
+                            aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
+                            onClick={() => {
+                              openExplorer(item.artifactPath).catch((err) => {
+                                useAppStore.getState().setToastError(String(err));
+                              });
+                            }}
+                          >
+                            <FolderOpen size={11} />
+                          </button>
+                        )}
                       </div>
                     );
                   })

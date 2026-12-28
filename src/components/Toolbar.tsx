@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import appIconUrl from "../assets/app-icon.png";
 import {
   Camera,
   ChevronDown,
@@ -507,6 +508,23 @@ export function Toolbar({
       aria-label="cuadisk toolbar"
       data-tauri-drag-region
     >
+      <img
+        src={appIconUrl}
+        alt=""
+        aria-hidden="true"
+        width={20}
+        height={20}
+        data-tauri-drag-region
+        style={{
+          width: 20,
+          height: 20,
+          borderRadius: 5,
+          marginLeft: 2,
+          marginRight: 2,
+          flexShrink: 0,
+          userSelect: "none",
+        }}
+      />
       <button
         type="button"
         className="fluent-btn fluent-btn-icon fluent-title-icon"

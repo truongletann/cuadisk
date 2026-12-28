@@ -193,6 +193,10 @@ function AllCopiesWarningModal({
 export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps) {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
+  const isSshTab = useAppStore((s) => {
+    const tb = s.tabs.find((tab) => tab.id === tabId);
+    return Boolean(tb && (tb.mode === "ssh" || tb.isSsh));
+  });
 
   const [minSizeText, setMinSizeText] = useState("1");
   const [minSizeUnit, setMinSizeUnit] = useState<MinSizeUnit>("mb");
@@ -555,6 +559,17 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
       : 0;
+
+  if (isSshTab) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+        <CopyCheck size={22} style={{ color: "var(--text-muted)" }} />
+        <div className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+          {t(locale, "ssh.localOnlyNotice")}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">

@@ -65,6 +65,10 @@ export function ContextMenu({
   onDeletePermanent,
 }: ContextMenuProps) {
   const locale = useAppStore((s) => s.locale);
+  const activeTab = useAppStore((s) => s.tabs.find((tb) => tb.id === s.activeTabId));
+  const isSshTab = Boolean(activeTab && (activeTab.mode === "ssh" || activeTab.isSsh));
+  const isSshLocked = isSshTab && Boolean(activeTab?.sshReadOnly ?? true);
+  const isSnapshotTab = Boolean(activeTab?.isSnapshot);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
@@ -112,7 +116,8 @@ export function ContextMenu({
   }
 
   const deletable = menu.targets.filter((item) => item.nodeId !== rootId);
-  const deleteDisabled = deletable.length === 0;
+  const deleteDisabled = deletable.length === 0 || isSnapshotTab;
+  const permanentDisabled = deleteDisabled || isSshLocked;
 
   return (
     <div
@@ -122,18 +127,20 @@ export function ContextMenu({
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="fluent-menu-item"
-        onClick={() => {
-          onOpenExplorer(menu.primary);
-          onClose();
-        }}
-      >
-        <FolderOpen size={13} />
-        <span>{t(locale, "ctx.openExplorer")}</span>
-      </button>
+      {!isSshTab && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fluent-menu-item"
+          onClick={() => {
+            onOpenExplorer(menu.primary);
+            onClose();
+          }}
+        >
+          <FolderOpen size={13} />
+          <span>{t(locale, "ctx.openExplorer")}</span>
+        </button>
+      )}
 
       <button
         type="button"
@@ -145,7 +152,7 @@ export function ContextMenu({
         }}
       >
         <Terminal size={13} />
-        <span>{t(locale, "ctx.openTerminal")}</span>
+        <span>{isSshTab ? t(locale, "ssh.openTerminal") : t(locale, "ctx.openTerminal")}</span>
       </button>
 
       <button
@@ -161,18 +168,20 @@ export function ContextMenu({
         <span>{t(locale, "ctx.copyPath")}</span>
       </button>
 
-      <button
-        type="button"
-        role="menuitem"
-        className="fluent-menu-item"
-        onClick={() => {
-          onShowProperties(menu.primary);
-          onClose();
-        }}
-      >
-        <Info size={13} />
-        <span>{t(locale, "ctx.properties")}</span>
-      </button>
+      {!isSshTab && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fluent-menu-item"
+          onClick={() => {
+            onShowProperties(menu.primary);
+            onClose();
+          }}
+        >
+          <Info size={13} />
+          <span>{t(locale, "ctx.properties")}</span>
+        </button>
+      )}
 
       <div className="fluent-menu-sep" role="separator" />
 
@@ -180,6 +189,7 @@ export function ContextMenu({
         type="button"
         role="menuitem"
         className="fluent-menu-item"
+        disabled={isSnapshotTab}
         onClick={() => {
           onRescanFolder(menu.primary);
           onClose();
@@ -189,7 +199,7 @@ export function ContextMenu({
         <span>{t(locale, "ctx.rescanFolder")}</span>
       </button>
 
-      {(onMove || onCopy || onZip) && (
+      {!isSshTab && (onMove || onCopy || onZip) && (
         <>
           <div className="fluent-menu-sep" role="separator" />
           {onMove && (
@@ -273,26 +283,29 @@ export function ContextMenu({
 
       <div className="fluent-menu-sep" role="separator" />
 
-      <button
-        type="button"
-        role="menuitem"
-        className="fluent-menu-item"
-        disabled={deleteDisabled}
-        onClick={() => {
-          onRecycleBin(deletable);
-          onClose();
-        }}
-      >
-        <Trash2 size={13} />
-        <span>{t(locale, "ctx.recycleBin")}</span>
-        <span className="fluent-menu-shortcut">Del</span>
-      </button>
+      {!isSshTab && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fluent-menu-item"
+          disabled={deleteDisabled}
+          onClick={() => {
+            onRecycleBin(deletable);
+            onClose();
+          }}
+        >
+          <Trash2 size={13} />
+          <span>{t(locale, "ctx.recycleBin")}</span>
+          <span className="fluent-menu-shortcut">Del</span>
+        </button>
+      )}
 
       <button
         type="button"
         role="menuitem"
         className="fluent-menu-item fluent-menu-item-danger"
-        disabled={deleteDisabled}
+        disabled={permanentDisabled}
+        title={isSshLocked ? t(locale, "ssh.unlockToDeleteHint") : undefined}
         onClick={() => {
           onDeletePermanent(deletable);
           onClose();
@@ -549,24 +562,38 @@ export function useNodeOperations({
     [onAfterDelete, rootId, scanId, tabId],
   );
 
-  const requestRecycleBin = useCallback(
-    (targets: NodeRowDto[]) => {
-      void runDelete(targets, "recycleBin");
-    },
-    [runDelete],
-  );
-
   const requestPermanentDelete = useCallback(
     (targets: NodeRowDto[]) => {
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.id === tabId);
+      if (tab?.isSnapshot) return;
+      if (tab && (tab.mode === "ssh" || tab.isSsh) && (tab.sshReadOnly ?? true)) {
+        store.setToastError(t(store.locale, "ssh.unlockToDeleteHint"));
+        return;
+      }
       const filtered = targets.filter((item) => item.nodeId !== rootId);
       if (filtered.length === 0) {
-        const store = useAppStore.getState();
         store.setToastError(t(store.locale, "delete.skippedRoot"));
         return;
       }
       setPendingDelete(filtered);
     },
-    [rootId],
+    [rootId, tabId],
+  );
+
+  const requestRecycleBin = useCallback(
+    (targets: NodeRowDto[]) => {
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.id === tabId);
+      if (tab?.isSnapshot) return;
+      if (tab && (tab.mode === "ssh" || tab.isSsh)) {
+        // Remote SSH servers have no Windows Recycle Bin — always route through confirmation modal
+        requestPermanentDelete(targets);
+        return;
+      }
+      void runDelete(targets, "recycleBin");
+    },
+    [requestPermanentDelete, runDelete, tabId],
   );
 
   const cancelPermanentDelete = useCallback(() => {

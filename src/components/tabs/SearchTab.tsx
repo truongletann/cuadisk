@@ -100,9 +100,13 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
-  const dataVersion = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.dataVersion ?? 0,
-  );
+  const density = useAppStore((s) => s.density);
+  const rowHeight = density === "comfortable" ? 34 : ROW_HEIGHT;
+  const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
+  const dataVersion = tabMeta?.dataVersion ?? 0;
+  const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
+  const isSshLocked = isSshTab && Boolean(tabMeta?.sshReadOnly ?? true);
+  const isSnapshotTab = Boolean(tabMeta?.isSnapshot);
 
   const globInputId = useId();
   const regexInputId = useId();
@@ -377,11 +381,15 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 10,
     initialRect: { width: 900, height: 540 },
     observeElementRect: observeViewportRect,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, virtualizer]);
 
   const totalWidth = useMemo(
     () => COLUMNS.reduce((acc, col) => acc + (colWidths[col.key] ?? col.defaultWidth), 0),
@@ -436,63 +444,70 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
             </span>
           )}
 
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            onClick={() => ops.requestRecycleBin(selectedRows)}
-          >
-            <Trash2 size={11} />
-            {t(locale, "ctx.recycleBin")}
-          </button>
+          {!isSshTab && (
+            <button
+              type="button"
+              className="fluent-btn"
+              style={{ height: 22, fontSize: 11 }}
+              disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+              onClick={() => ops.requestRecycleBin(selectedRows)}
+            >
+              <Trash2 size={11} />
+              {t(locale, "ctx.recycleBin")}
+            </button>
+          )}
 
           <button
             type="button"
             className="fluent-btn fluent-btn-danger"
             style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
+            disabled={selectedRows.length === 0 || ops.isDeleting || isSshLocked || isSnapshotTab}
+            title={isSshLocked ? t(locale, "ssh.unlockToDeleteHint") : undefined}
             onClick={() => ops.requestPermanentDelete(selectedRows)}
           >
             <Trash2 size={11} />
             {t(locale, "ctx.deletePermanent")}
           </button>
 
-          <span className="fluent-status-sep" />
+          {!isSshTab && (
+            <>
+              <span className="fluent-status-sep" />
 
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            title={t(locale, "search.bulkMove")}
-            onClick={() => ops.requestBulkMove(selectedRows)}
-          >
-            <FolderInput size={11} />
-            {t(locale, "search.bulkMove")}
-          </button>
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            title={t(locale, "search.bulkCopy")}
-            onClick={() => ops.requestBulkCopy(selectedRows)}
-          >
-            <Copy size={11} />
-            {t(locale, "search.bulkCopy")}
-          </button>
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            title={t(locale, "search.bulkZip")}
-            onClick={() => ops.requestBulkZip(selectedRows)}
-          >
-            <Archive size={11} />
-            {t(locale, "search.bulkZip")}
-          </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                title={t(locale, "search.bulkMove")}
+                onClick={() => ops.requestBulkMove(selectedRows)}
+              >
+                <FolderInput size={11} />
+                {t(locale, "search.bulkMove")}
+              </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                title={t(locale, "search.bulkCopy")}
+                onClick={() => ops.requestBulkCopy(selectedRows)}
+              >
+                <Copy size={11} />
+                {t(locale, "search.bulkCopy")}
+              </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                title={t(locale, "search.bulkZip")}
+                onClick={() => ops.requestBulkZip(selectedRows)}
+              >
+                <Archive size={11} />
+                {t(locale, "search.bulkZip")}
+              </button>
+            </>
+          )}
 
           <span className="fluent-status-sep" />
 

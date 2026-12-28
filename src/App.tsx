@@ -7,12 +7,14 @@ import {
   HardDrive,
   HardDriveDownload,
   Layers,
+  RotateCw,
   Server,
   ShieldCheck,
   Sparkles,
   Upload,
   X,
 } from "lucide-react";
+import appIconUrl from "./assets/app-icon.png";
 import { BottomTreemapDock } from "./components/BottomTreemapDock";
 import { DrivesMiniDock } from "./components/DrivesMiniDock";
 import { FolderTree } from "./components/FolderTree";
@@ -642,9 +644,19 @@ export default function App() {
 
             <section className="overview-deck">
               <div className="overview-header">
-                <div>
-                  <h1 className="overview-title">cuadisk</h1>
-                  <p className="overview-subtitle">{t(locale, "overview.subtitle")}</p>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={appIconUrl}
+                    alt=""
+                    aria-hidden="true"
+                    width={40}
+                    height={40}
+                    style={{ width: 40, height: 40, borderRadius: 10, flexShrink: 0 }}
+                  />
+                  <div>
+                    <h1 className="overview-title">cuadisk</h1>
+                    <p className="overview-subtitle">{t(locale, "overview.subtitle")}</p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {drives.length > 0 && (
@@ -1051,7 +1063,7 @@ export default function App() {
             </div>
           </div>
         ) : activeTab.status === "error" || activeTab.status === "cancelled" ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-8">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8">
             <h1 className="sr-only">cuadisk</h1>
             {activeTab.status === "cancelled" && (
               <span className="fluent-badge fluent-badge-warn">
@@ -1062,10 +1074,39 @@ export default function App() {
               {t(locale, activeTab.status === "cancelled" ? "scan.cancelled" : "scan.failed")}
             </div>
             {activeTab.errorMessage && (
-              <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+              <div
+                className="text-xs text-center max-w-lg"
+                style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}
+              >
                 {activeTab.errorMessage}
               </div>
             )}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                className="fluent-btn fluent-btn-primary"
+                onClick={() => {
+                  if (activeTab.isSsh || activeTab.mode === "ssh") {
+                    setSshModalOpen(true);
+                  } else if (activeTab.targets.length > 0) {
+                    void handleCloseTab(activeTab.id, activeTab.scanId).then(() =>
+                      handleScan(activeTab.targets),
+                    );
+                  }
+                }}
+              >
+                <RotateCw size={12} />
+                {t(locale, "scan.retry")}
+              </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                onClick={() => void handleCloseTab(activeTab.id, activeTab.scanId)}
+              >
+                <X size={12} />
+                {t(locale, "scan.closeTab")}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
@@ -1093,8 +1134,11 @@ export default function App() {
                       .getState()
                       .tabs.find(
                         (tb) =>
+                          !tb.isSnapshot &&
+                          !tb.isSsh &&
+                          tb.mode !== "ssh" &&
                           tb.rootPath.replace(/\\+$/, "").toLowerCase() ===
-                          root.replace(/\\+$/, "").toLowerCase(),
+                            root.replace(/\\+$/, "").toLowerCase(),
                       );
                     if (existing) {
                       useAppStore.getState().setActiveTab(existing.id);

@@ -137,10 +137,12 @@ pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mo
 mod tests {
     #[test]
     fn default_build_embeds_frontend_dist_assets_instead_of_localhost_dev_url() {
-        assert!(
-            !cfg!(dev),
-            "default/release build must enable tauri/custom-protocol so cuadisk.exe embeds ../dist instead of connecting to localhost"
-        );
+        const {
+            assert!(
+                !cfg!(dev),
+                "default/release build must enable tauri/custom-protocol so cuadisk.exe embeds ../dist instead of connecting to localhost"
+            );
+        }
         let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
         let index = ctx.assets().get(&"index.html".into());
         assert!(

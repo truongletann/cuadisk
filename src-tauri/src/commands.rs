@@ -636,6 +636,15 @@ fn tombstone_deleted_nodes(
     plan: &DeleteTargetPlan,
     report: &BatchOpReport,
 ) -> Vec<u32> {
+    tombstone_deleted_nodes_with_mode(store, plan, report, false)
+}
+
+fn tombstone_deleted_nodes_with_mode(
+    store: &mut ScanStore,
+    plan: &DeleteTargetPlan,
+    report: &BatchOpReport,
+    is_ssh: bool,
+) -> Vec<u32> {
     let failed_keys: Vec<String> = report
         .errors
         .iter()
@@ -647,7 +656,7 @@ fn tombstone_deleted_nodes(
         if has_failed_error_for_key(key, &failed_keys) {
             continue;
         }
-        if !path_is_absent(path) {
+        if !is_ssh && !path_is_absent(path) {
             continue;
         }
         let id = NodeId(*node_id);
@@ -1480,11 +1489,17 @@ pub async fn rescan_branch(
         token: Arc::clone(&cancel),
     };
 
+    let ssh_cfg_for_rescan = entry
+        .ssh_config
+        .as_ref()
+        .map(|lock| read_unpoison(lock).clone());
+
     let opts = ScanOptions {
         targets: targets.clone(),
         prefer_mft: is_root || is_single_drive_root(&branch_path),
         exclude_patterns,
     };
+    let branch_path_for_ssh = branch_path.clone();
     let progress_app = app.clone();
     let progress_scan_id = scan_id.clone();
     let worker_cancel = Arc::clone(&cancel);
@@ -1492,7 +1507,7 @@ pub async fn rescan_branch(
     let (mut branch_store, elapsed_ms) = tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         let last_emit = Mutex::new(Instant::now() - PROGRESS_THROTTLE);
-        let store = scan_targets(&opts, &worker_cancel, |p: ScanProgress| {
+        let emit_progress = |p: ScanProgress| {
             let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
             if last.elapsed() >= PROGRESS_THROTTLE {
                 *last = Instant::now();
@@ -1510,7 +1525,15 @@ pub async fn rescan_branch(
                     },
                 );
             }
-        })?;
+        };
+        let store = if let Some(mut cfg) = ssh_cfg_for_rescan {
+            if !is_root {
+                cfg.remote_path = branch_path_for_ssh;
+            }
+            scan_ssh_target(&cfg, &worker_cancel, emit_progress)?
+        } else {
+            scan_targets(&opts, &worker_cancel, emit_progress)?
+        };
         Ok::<(ScanStore, u64), CoreError>((store, started.elapsed().as_millis() as u64))
     })
     .await
@@ -1799,7 +1822,11 @@ pub async fn get_dev_sweeper_items(
 ) -> CoreResult<Vec<DevArtifactDto>> {
     let entry = state.get_scan(&scan_id)?;
     let stale_days = stale_days.unwrap_or(30);
-    let include_global = include_global_caches.unwrap_or(true);
+    let include_global = if entry.ssh_config.is_some() {
+        false
+    } else {
+        include_global_caches.unwrap_or(true)
+    };
     let now_secs = current_epoch_secs();
     tauri::async_runtime::spawn_blocking(move || {
         let snapshot = {
@@ -1869,7 +1896,13 @@ pub async fn delete_nodes(
         .ssh_config
         .as_ref()
         .map(|lock| read_unpoison(lock).clone());
+    let is_ssh = ssh_cfg_snapshot.is_some();
     if let Some(ref ssh_cfg) = ssh_cfg_snapshot {
+        if matches!(mode, DeleteMode::RecycleBin) {
+            return Err(CoreError::InvalidInput(
+                "Remote SSH servers do not have a Windows Recycle Bin. Use Permanent Delete after unlocking Remote Delete.".into(),
+            ));
+        }
         if ssh_cfg.read_only {
             return Err(CoreError::InvalidInput(
                 "SSH tab is in read-only mode. Unlock Remote Delete in ScopeBar first.".into(),
@@ -1881,7 +1914,10 @@ pub async fn delete_nodes(
         if let Some(ssh_cfg) = ssh_cfg_snapshot {
             return delete_ssh_paths(&ssh_cfg, &paths_for_worker).unwrap_or_else(|err| {
                 let mut r = BatchOpReport::default();
-                r.errors.push((ssh_cfg.display_target(), err.to_string()));
+                let msg = err.to_string();
+                for path in &paths_for_worker {
+                    r.errors.push((path.clone(), msg.clone()));
+                }
                 r
             });
         }
@@ -1916,7 +1952,7 @@ pub async fn delete_nodes(
 
     let (tombstoned_node_ids, summary) = {
         let mut store = write_unpoison(&entry.store);
-        let tombstoned = tombstone_deleted_nodes(&mut store, &plan, &report);
+        let tombstoned = tombstone_deleted_nodes_with_mode(&mut store, &plan, &report, is_ssh);
         let elapsed = entry.elapsed_ms.load(Ordering::Relaxed);
         let summary = build_scan_summary(&scan_id, &store, &entry.targets, elapsed, entry.is_snapshot);
         (tombstoned, summary)
@@ -1929,6 +1965,7 @@ pub async fn delete_nodes(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_bulk_transfer_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1941,6 +1978,11 @@ async fn run_bulk_transfer_cmd(
     op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.ssh_config.is_some() {
+        return Err(CoreError::InvalidInput(
+            "Move and Copy are only supported on local Windows scans.".into(),
+        ));
+    }
     if entry.is_snapshot && is_move {
         return Err(CoreError::InvalidInput(
             "snapshot tab is read-only".into(),
@@ -2091,6 +2133,11 @@ pub async fn zip_nodes(
     op_id: Option<String>,
 ) -> CoreResult<BulkOpResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.ssh_config.is_some() {
+        return Err(CoreError::InvalidInput(
+            "Zip archiving is only supported on local Windows scans.".into(),
+        ));
+    }
     if entry.is_snapshot && delete_originals_after_verify {
         return Err(CoreError::InvalidInput(
             "snapshot tab is read-only".into(),
@@ -2204,6 +2251,11 @@ pub async fn start_duplicate_scan(
     min_size: Option<u64>,
 ) -> CoreResult<Vec<DuplicateGroupDto>> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.ssh_config.is_some() {
+        return Err(CoreError::InvalidInput(
+            "Duplicate hash scanning is only supported on local Windows scans.".into(),
+        ));
+    }
     let cancel = Arc::new(ScanCancelToken::new());
     state.register_active_dup_scan(scan_id.clone(), Arc::clone(&cancel));
     let _guard = ActiveDupScanGuard {
@@ -2290,6 +2342,11 @@ pub async fn start_owner_scan(
     size_mode: Option<SizeMode>,
 ) -> CoreResult<Vec<OwnerBucketDto>> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.ssh_config.is_some() {
+        return Err(CoreError::InvalidInput(
+            "Windows file owner scanning is only supported on local Windows scans.".into(),
+        ));
+    }
     let cancel = Arc::new(ScanCancelToken::new());
     state.register_active_owner_scan(scan_id.clone(), Arc::clone(&cancel));
     let _guard = ActiveOwnerScanGuard {
@@ -2500,6 +2557,11 @@ pub async fn dedup_hardlink(
     groups: Vec<HardlinkGroupRequest>,
 ) -> CoreResult<DedupHardlinkResult> {
     let entry = state.get_scan(&scan_id)?;
+    if entry.ssh_config.is_some() {
+        return Err(CoreError::InvalidInput(
+            "NTFS hardlink deduplication is only supported on local Windows scans.".into(),
+        ));
+    }
     if entry.is_snapshot {
         return Err(CoreError::InvalidInput(
             "snapshot tab is read-only".into(),

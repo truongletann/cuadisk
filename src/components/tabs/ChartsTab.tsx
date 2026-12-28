@@ -507,20 +507,27 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     useAppStore.getState().setScope(tabId, parentId);
   }, [rootId, scopeNodeId, tab, tabId]);
 
+  const joinScopeChildPath = useCallback((base: string, child: string) => {
+    if (!base) return child;
+    if (base.startsWith("/")) {
+      const clean = base.replace(/\/+$/, "");
+      return clean ? `${clean}/${child}` : `/${child}`;
+    }
+    return `${base.replace(/[\\/]+$/, "")}\\${child}`;
+  }, []);
+
   const handleSliceDrill = useCallback(
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null) return;
       const store = useAppStore.getState();
       if (slice.isDir) {
-        const nextPath = scopePath
-          ? `${scopePath.replace(/\\+$/, "")}\\${slice.label}`
-          : slice.label;
+        const nextPath = joinScopeChildPath(scopePath, slice.label);
         store.setScope(tabId, slice.nodeId, { parentId: scopeNodeId, path: nextPath });
       } else {
         store.setSelection(tabId, [slice.nodeId], slice.bytes);
       }
     },
-    [scopeNodeId, scopePath, tabId],
+    [joinScopeChildPath, scopeNodeId, scopePath, tabId],
   );
 
   const chartsTotalBytes = useMemo(
@@ -633,9 +640,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const stageSliceToCollector = useCallback(
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null || slice.nodeId === rootId) return;
-      const childPath = scopePath
-        ? `${scopePath.replace(/[\\/]+$/, "")}\\${slice.label}`
-        : slice.label;
+      const childPath = joinScopeChildPath(scopePath, slice.label);
       useAppStore.getState().stageItems([
         {
           scanId,
@@ -647,7 +652,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
         },
       ]);
     },
-    [rootId, scanId, scopePath],
+    [joinScopeChildPath, rootId, scanId, scopePath],
   );
 
   const stageNodeToCollector = useCallback(
@@ -681,7 +686,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
       : [];
 
   const scopeTitle =
-    scopePath.split("\\").filter(Boolean).pop() || scopePath || t(locale, "charts.root");
+    scopePath.split(/[\\/]/).filter(Boolean).pop() || scopePath || t(locale, "charts.root");
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">
@@ -1237,9 +1242,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
                 const isActive = activeInspectIdx === idx;
                 const clickable = slice.nodeId !== null;
                 const canStage = clickable && slice.nodeId !== rootId;
-                const childPath = scopePath
-                  ? `${scopePath.replace(/[\\/]+$/, "")}\\${slice.label}`
-                  : slice.label;
+                const childPath = joinScopeChildPath(scopePath, slice.label);
                 const safety = clickable
                   ? assessPathSafety({
                       name: slice.label,
@@ -1410,8 +1413,8 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
                       style={{
                         width: 30,
                         height: 30,
-                        background: "rgba(139, 92, 246, 0.22)",
-                        color: "#c4b5fd",
+                        background: "var(--accent-subtle)",
+                        color: "var(--accent-text)",
                       }}
                     >
                       <Trash2 size={14} />

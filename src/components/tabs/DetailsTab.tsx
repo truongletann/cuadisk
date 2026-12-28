@@ -64,8 +64,12 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
+  const density = useAppStore((s) => s.density);
+  const rowHeight = density === "comfortable" ? 34 : ROW_HEIGHT;
   const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
   const dataVersion = tabMeta?.dataVersion ?? 0;
+  const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
+  const isSnapshotTab = Boolean(tabMeta?.isSnapshot);
   const rootPath = tabMeta?.rootPath ?? "";
   const scopeParents = tabMeta?.scopeParents;
   const scopePaths = tabMeta?.scopePaths;
@@ -249,11 +253,15 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 10,
     initialRect: { width: 900, height: 600 },
     observeElementRect: observeViewportRect,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, virtualizer]);
 
   const totalWidth = useMemo(
     () => COLUMNS.reduce((acc, col) => acc + (colWidths[col.key] ?? col.defaultWidth), 0),
@@ -285,37 +293,41 @@ export function DetailsTab({ tabId, scanId, scopeNodeId, rootId }: DetailsTabPro
           {currentScopePath}
         </span>
         <span className="ml-auto flex items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            onClick={() => ops.requestBulkMove(selectedRows)}
-          >
-            <FolderInput size={11} />
-            {t(locale, "search.bulkMove")}
-          </button>
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            onClick={() => ops.requestBulkCopy(selectedRows)}
-          >
-            <Copy size={11} />
-            {t(locale, "search.bulkCopy")}
-          </button>
-          <button
-            type="button"
-            className="fluent-btn"
-            style={{ height: 22, fontSize: 11 }}
-            disabled={selectedRows.length === 0 || ops.isDeleting}
-            onClick={() => ops.requestBulkZip(selectedRows)}
-          >
-            <Archive size={11} />
-            {t(locale, "search.bulkZip")}
-          </button>
-          <span className="fluent-status-sep" />
+          {!isSshTab && (
+            <>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                onClick={() => ops.requestBulkMove(selectedRows)}
+              >
+                <FolderInput size={11} />
+                {t(locale, "search.bulkMove")}
+              </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                onClick={() => ops.requestBulkCopy(selectedRows)}
+              >
+                <Copy size={11} />
+                {t(locale, "search.bulkCopy")}
+              </button>
+              <button
+                type="button"
+                className="fluent-btn"
+                style={{ height: 22, fontSize: 11 }}
+                disabled={selectedRows.length === 0 || ops.isDeleting || isSnapshotTab}
+                onClick={() => ops.requestBulkZip(selectedRows)}
+              >
+                <Archive size={11} />
+                {t(locale, "search.bulkZip")}
+              </button>
+              <span className="fluent-status-sep" />
+            </>
+          )}
           {loading && <Loader2 size={12} className="animate-spin" />}
           <span className="num">
             {t(locale, "details.shownOf", {

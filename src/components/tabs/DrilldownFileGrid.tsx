@@ -68,6 +68,8 @@ export function DrilldownFileGrid({
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
+  const density = useAppStore((s) => s.density);
+  const rowHeight = density === "comfortable" ? 34 : ROW_HEIGHT;
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
@@ -140,11 +142,15 @@ export function DrilldownFileGrid({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 8,
     initialRect: { width: 860, height: 320 },
     observeElementRect: observeViewportRect,
   });
+
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, virtualizer]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (isEditableTarget(event.target)) return;

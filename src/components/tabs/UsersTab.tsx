@@ -52,9 +52,9 @@ export function UsersTab({ tabId, scanId, scopeNodeId, rootId = 0 }: UsersTabPro
   const locale = useAppStore((s) => s.locale);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
-  const dataVersion = useAppStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId)?.dataVersion ?? 0,
-  );
+  const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
+  const dataVersion = tabMeta?.dataVersion ?? 0;
+  const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
 
   const [buckets, setBuckets] = useState<OwnerBucketDto[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
@@ -279,6 +279,17 @@ export function UsersTab({ tabId, scanId, scopeNodeId, rootId = 0 }: UsersTabPro
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.processed / progress.total) * 100))
       : 0;
+
+  if (isSshTab) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+        <Users size={22} style={{ color: "var(--text-muted)" }} />
+        <div className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+          {t(locale, "ssh.localOnlyNotice")}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">
