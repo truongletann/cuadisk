@@ -3,6 +3,8 @@ use thiserror::Error;
 use crate::scanner::win32_walker::filetime_to_unix_secs;
 use crate::NodeFlags;
 
+pub const NTFS_FIXUP_STRIDE: usize = 512;
+
 const FRN_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const MIN_RECORD_HEADER_LEN: usize = 0x2A;
 const NTFS31_HEADER_LEN: usize = 0x30;
@@ -55,6 +57,8 @@ pub struct ParsedMftRecord {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MftParseWarning {
+    #[error("MFT record has corrupt BAAD magic")]
+    BadMagic,
     #[error("MFT record USA fixup mismatch")]
     BadFixup,
     #[error("MFT record truncated or out of bounds")]
@@ -223,6 +227,9 @@ pub fn parse_mft_record(
         } else {
             Err(MftParseWarning::Truncated)
         };
+    }
+    if &raw[0..4] == b"BAAD" {
+        return Err(MftParseWarning::BadMagic);
     }
     if &raw[0..4] != b"FILE" {
         return Ok(None);
@@ -770,7 +777,10 @@ mod tests {
 
         let mut baad = build_synthetic_mft_record(52, 5, "bad.bin", 10, 4096, true);
         baad[0..4].copy_from_slice(b"BAAD");
-        assert!(parse_mft_record(&mut baad, SECTOR_SIZE).unwrap().is_none());
+        assert!(matches!(
+            parse_mft_record(&mut baad, SECTOR_SIZE),
+            Err(MftParseWarning::BadMagic)
+        ));
 
         let mut nameless = finalize_record(53, 0x0001, 0, &[build_std_info_attr(1, 2, 3, 0)], true);
         assert!(parse_mft_record(&mut nameless, SECTOR_SIZE).unwrap().is_none());
@@ -805,5 +815,55 @@ mod tests {
             parse_mft_record(&mut bad_usa_bounds, SECTOR_SIZE),
             Err(MftParseWarning::Truncated)
         ));
+    }
+
+    #[test]
+    fn parses_4096_byte_record_using_512_byte_usa_stride() {
+        const REC_4K: usize = 4096;
+        let payload: Vec<u8> = (0u8..251).cycle().take(3600).collect();
+        let attrs = vec![
+            build_std_info_attr(100, 200, 300, 0x20),
+            build_file_name_attr(5, "four_k.bin", 0x01),
+            build_resident_attr(ATTR_DATA, &[], &payload, 0),
+        ];
+        let mut raw = vec![0u8; REC_4K];
+        raw[0..4].copy_from_slice(b"FILE");
+        let usa_offset = 0x30usize;
+        let usa_count = 1 + REC_4K / NTFS_FIXUP_STRIDE; // 9 words
+        let first_attr_offset = 0x48usize;
+        write_u16(&mut raw, 0x04, usa_offset as u16);
+        write_u16(&mut raw, 0x06, usa_count as u16);
+        write_u16(&mut raw, 0x14, first_attr_offset as u16);
+        write_u16(&mut raw, 0x16, 0x0001);
+        write_u32(&mut raw, 0x1C, REC_4K as u32);
+        write_u32(&mut raw, 0x2C, 777);
+
+        let mut cursor = first_attr_offset;
+        for attr in &attrs {
+            raw[cursor..cursor + attr.len()].copy_from_slice(attr);
+            cursor += attr.len();
+        }
+        write_u32(&mut raw, cursor, ATTR_END);
+        cursor += 4;
+        write_u32(&mut raw, 0x18, cursor as u32);
+
+        let usn: u16 = 0x5A5A;
+        write_u16(&mut raw, usa_offset, usn);
+        let mut expected_trailers = Vec::new();
+        for sector_idx in 1..usa_count {
+            let end = sector_idx * NTFS_FIXUP_STRIDE;
+            let orig = u16::from_le_bytes([raw[end - 2], raw[end - 1]]);
+            expected_trailers.push((end, orig));
+            write_u16(&mut raw, usa_offset + sector_idx * 2, orig);
+            write_u16(&mut raw, end - 2, usn);
+        }
+
+        let rec = parse_mft_record(&mut raw, NTFS_FIXUP_STRIDE).unwrap().unwrap();
+        assert_eq!(rec.frn, 777);
+        assert_eq!(rec.name, "four_k.bin");
+        assert_eq!(rec.logical_size, 3600);
+        for (end, orig) in expected_trailers {
+            assert_eq!(u16::from_le_bytes([raw[end - 2], raw[end - 1]]), orig);
+        }
     }
 }

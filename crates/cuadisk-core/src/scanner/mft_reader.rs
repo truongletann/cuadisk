@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use globset::GlobSet;
 
-use crate::scanner::mft_parser::ParsedMftRecord;
+use crate::scanner::mft_parser::{ParsedMftRecord, NTFS_FIXUP_STRIDE};
 use crate::scanner::win32_walker::{build_excludes, is_excluded};
 use crate::scanner::{ScanCancelToken, ScanMode, ScanProgress, TopChildPreview};
 use crate::{CoreResult, NodeFlags, NodeId, ScanStore};
@@ -11,7 +11,6 @@ pub const NTFS_METADATA_DIR_NAME: &str = "[NTFS Metadata]";
 pub const NTFS_ROOT_FRN: u64 = 5;
 pub const NTFS_SYSTEM_FRN_LIMIT: u64 = 16;
 
-#[cfg(windows)]
 const MFT_CHUNK_TARGET_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(windows)]
 const PROGRESS_INTERVAL_MS: u64 = 100;
@@ -248,7 +247,7 @@ impl Drop for OwnedHandle {
     }
 }
 
-#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NtfsVolumeGeometry {
     bytes_per_sector: u64,
     bytes_per_cluster: u64,
@@ -257,13 +256,12 @@ struct NtfsVolumeGeometry {
     mft_start_lcn: i64,
 }
 
-#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MftExtent {
     lcn: i64,
     clusters: u64,
 }
 
-#[cfg(windows)]
 fn read_i64_le(buf: &[u8], off: usize) -> i64 {
     i64::from_le_bytes([
         buf[off],
@@ -275,6 +273,199 @@ fn read_i64_le(buf: &[u8], off: usize) -> i64 {
         buf[off + 6],
         buf[off + 7],
     ])
+}
+
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn compute_chunk_cap(record_size: usize, sector_size: usize) -> usize {
+    let g = gcd(record_size, sector_size);
+    let unit = if g == 0 {
+        sector_size.max(record_size).max(1)
+    } else {
+        (record_size / g).saturating_mul(sector_size).max(1)
+    };
+    (MFT_CHUNK_TARGET_BYTES / unit).max(1).saturating_mul(unit)
+}
+
+fn validate_ntfs_geometry(
+    bytes_per_sector: u32,
+    bytes_per_cluster: u32,
+    bytes_per_file_record_segment: u32,
+    mft_valid_data_length: i64,
+    mft_start_lcn: i64,
+) -> CoreResult<NtfsVolumeGeometry> {
+    let bps = u64::from(bytes_per_sector);
+    let bpc = u64::from(bytes_per_cluster);
+    let record_size = usize::try_from(bytes_per_file_record_segment).map_err(|_| {
+        crate::CoreError::Other("invalid NTFS BytesPerFileRecordSegment".into())
+    })?;
+    let valid_len = u64::try_from(mft_valid_data_length)
+        .map_err(|_| crate::CoreError::Other("invalid NTFS MftValidDataLength".into()))?;
+
+    if bps < 512
+        || !bps.is_power_of_two()
+        || bpc < bps
+        || !bpc.is_multiple_of(bps)
+        || record_size < NTFS_FIXUP_STRIDE
+        || !record_size.is_multiple_of(NTFS_FIXUP_STRIDE)
+        || mft_start_lcn < 0
+    {
+        return Err(crate::CoreError::Other(
+            "unexpected NTFS volume geometry values".into(),
+        ));
+    }
+
+    Ok(NtfsVolumeGeometry {
+        bytes_per_sector: bps,
+        bytes_per_cluster: bpc,
+        record_size,
+        mft_valid_data_length: valid_len,
+        mft_start_lcn,
+    })
+}
+
+fn decode_retrieval_pointers(
+    bytes: &[u8],
+    expected_starting_vcn: i64,
+    more_data: bool,
+    out_extents: &mut Vec<MftExtent>,
+) -> Result<Option<i64>, &'static str> {
+    if bytes.len() < 16 {
+        return Err("truncated retrieval pointers header");
+    }
+    let extent_count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let starting_vcn = read_i64_le(bytes, 8);
+    if starting_vcn > expected_starting_vcn {
+        return Err("VCN gap in retrieval pointers page");
+    }
+    if extent_count == 0 {
+        return if more_data {
+            Err("empty retrieval pointers page with ERROR_MORE_DATA")
+        } else {
+            Ok(None)
+        };
+    }
+
+    let mut cur_vcn = starting_vcn;
+    let mut high_water_vcn = expected_starting_vcn;
+    let mut off = 16usize;
+    for _ in 0..extent_count {
+        if off + 16 > bytes.len() {
+            return Err("truncated retrieval pointers extent entry");
+        }
+        let end_vcn = read_i64_le(bytes, off);
+        let lcn = read_i64_le(bytes, off + 8);
+        off += 16;
+
+        if end_vcn <= cur_vcn {
+            return Err("non-increasing NextVcn in retrieval pointers");
+        }
+        if end_vcn > high_water_vcn {
+            let trimmed_start = cur_vcn.max(high_water_vcn);
+            let delta = trimmed_start - cur_vcn;
+            let trimmed_lcn = if lcn < 0 {
+                -1
+            } else {
+                lcn.saturating_add(delta)
+            };
+            out_extents.push(MftExtent {
+                lcn: trimmed_lcn,
+                clusters: (end_vcn - trimmed_start) as u64,
+            });
+            high_water_vcn = end_vcn;
+        }
+        cur_vcn = end_vcn;
+    }
+
+    if more_data {
+        if high_water_vcn <= expected_starting_vcn {
+            return Err("no forward VCN progress with ERROR_MORE_DATA");
+        }
+        Ok(Some(high_water_vcn))
+    } else {
+        Ok(None)
+    }
+}
+
+struct MftStreamCursor {
+    record_size: usize,
+    stream_pos: u64,
+    carry: Vec<u8>,
+    carry_offset: u64,
+    work_buf: Vec<u8>,
+}
+
+impl MftStreamCursor {
+    fn new(record_size: usize) -> Self {
+        Self {
+            record_size,
+            stream_pos: 0,
+            carry: Vec::new(),
+            carry_offset: 0,
+            work_buf: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn stream_pos(&self) -> u64 {
+        self.stream_pos
+    }
+
+    fn skip_sparse(&mut self, skipped_bytes: u64) {
+        self.carry.clear();
+        self.stream_pos = self.stream_pos.saturating_add(skipped_bytes);
+    }
+
+    fn feed_data(&mut self, data: &mut [u8], on_batch: impl FnOnce(u64, &mut [u8])) {
+        if data.is_empty() {
+            return;
+        }
+        let rec_sz = self.record_size;
+        let rec_sz_u64 = rec_sz as u64;
+        let data_start = self.stream_pos;
+        self.stream_pos = self.stream_pos.saturating_add(data.len() as u64);
+
+        if self.carry.is_empty() {
+            let rem = (data_start % rec_sz_u64) as usize;
+            let lead_skip = if rem == 0 { 0 } else { rec_sz - rem };
+            if data.len() <= lead_skip {
+                return;
+            }
+            let aligned_start = data_start + lead_skip as u64;
+            let aligned = &mut data[lead_skip..];
+            let full_len = (aligned.len() / rec_sz) * rec_sz;
+            if full_len < aligned.len() {
+                self.carry.extend_from_slice(&aligned[full_len..]);
+                self.carry_offset = aligned_start + full_len as u64;
+            }
+            if full_len > 0 {
+                on_batch(aligned_start / rec_sz_u64, &mut aligned[..full_len]);
+            }
+        } else {
+            let combined_start = self.carry_offset;
+            self.work_buf.clear();
+            self.work_buf.reserve(self.carry.len() + data.len());
+            self.work_buf.extend_from_slice(&self.carry);
+            self.work_buf.extend_from_slice(data);
+            self.carry.clear();
+
+            let full_len = (self.work_buf.len() / rec_sz) * rec_sz;
+            if full_len < self.work_buf.len() {
+                self.carry.extend_from_slice(&self.work_buf[full_len..]);
+                self.carry_offset = combined_start + full_len as u64;
+            }
+            if full_len > 0 {
+                on_batch(combined_start / rec_sz_u64, &mut self.work_buf[..full_len]);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -343,32 +534,13 @@ fn query_ntfs_volume_data(
         crate::CoreError::Other(format!("FSCTL_GET_NTFS_VOLUME_DATA failed: {err}"))
     })?;
 
-    let bytes_per_sector = u64::from(vol_data.BytesPerSector);
-    let bytes_per_cluster = u64::from(vol_data.BytesPerCluster);
-    let record_size = usize::try_from(vol_data.BytesPerFileRecordSegment).map_err(|_| {
-        crate::CoreError::Other("invalid NTFS BytesPerFileRecordSegment".into())
-    })?;
-    let mft_valid_data_length = u64::try_from(vol_data.MftValidDataLength)
-        .map_err(|_| crate::CoreError::Other("invalid NTFS MftValidDataLength".into()))?;
-
-    if bytes_per_sector < 512
-        || bytes_per_cluster < bytes_per_sector
-        || record_size < bytes_per_sector as usize
-        || !(record_size as u64).is_multiple_of(bytes_per_sector)
-        || vol_data.MftStartLcn < 0
-    {
-        return Err(crate::CoreError::Other(
-            "unexpected NTFS volume geometry values".into(),
-        ));
-    }
-
-    Ok(NtfsVolumeGeometry {
-        bytes_per_sector,
-        bytes_per_cluster,
-        record_size,
-        mft_valid_data_length,
-        mft_start_lcn: vol_data.MftStartLcn,
-    })
+    validate_ntfs_geometry(
+        vol_data.BytesPerSector,
+        vol_data.BytesPerCluster,
+        vol_data.BytesPerFileRecordSegment,
+        vol_data.MftValidDataLength,
+        vol_data.MftStartLcn,
+    )
 }
 
 #[cfg(windows)]
@@ -442,35 +614,15 @@ fn query_mft_extents(drive_letter: char, geom: &NtfsVolumeGeometry) -> Vec<MftEx
             Err(_) => return contiguous_fallback(),
         };
 
+        let valid_bytes = (returned as usize).min(out_bytes_len as usize);
         let bytes = unsafe {
-            std::slice::from_raw_parts(out_buf.as_ptr().cast::<u8>(), returned as usize)
+            std::slice::from_raw_parts(out_buf.as_ptr().cast::<u8>(), valid_bytes)
         };
-        if bytes.len() < 16 {
-            break;
+        match decode_retrieval_pointers(bytes, next_vcn, more_data, &mut extents) {
+            Ok(Some(vcn)) => next_vcn = vcn,
+            Ok(None) => break,
+            Err(_) => return contiguous_fallback(),
         }
-        let extent_count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        let mut cur_vcn = read_i64_le(bytes, 8);
-        let mut off = 16usize;
-        for _ in 0..extent_count {
-            if off + 16 > bytes.len() {
-                break;
-            }
-            let end_vcn = read_i64_le(bytes, off);
-            let lcn = read_i64_le(bytes, off + 8);
-            off += 16;
-            if end_vcn > cur_vcn {
-                extents.push(MftExtent {
-                    lcn,
-                    clusters: (end_vcn - cur_vcn) as u64,
-                });
-                cur_vcn = end_vcn;
-            }
-        }
-
-        if !more_data || extent_count == 0 || cur_vcn <= next_vcn {
-            break;
-        }
-        next_vcn = cur_vcn;
     }
 
     if extents.is_empty() {
@@ -542,11 +694,10 @@ pub fn scan_ntfs_mft(
 
     let record_size = geom.record_size;
     let sector_size = geom.bytes_per_sector as usize;
-    let chunk_cap = (MFT_CHUNK_TARGET_BYTES / record_size).max(1) * record_size;
+    let chunk_cap = compute_chunk_cap(record_size, sector_size);
 
     let mut read_buf = vec![0u8; chunk_cap];
-    let mut carry: Vec<u8> = Vec::new();
-    let mut work_buf: Vec<u8> = Vec::new();
+    let mut cursor = MftStreamCursor::new(record_size);
     let mut records: Vec<ParsedMftRecord> = Vec::new();
 
     let files_scanned = AtomicU64::new(0);
@@ -555,30 +706,26 @@ pub fn scan_ntfs_mft(
     let warnings_skipped = AtomicU64::new(0);
     let mut last_progress_ms = 0u64;
 
-    let mut record_index = 0u64;
-    let mut bytes_consumed = 0u64;
-
     'outer: for extent in extents {
-        if bytes_consumed >= geom.mft_valid_data_length {
+        if cursor.stream_pos() >= geom.mft_valid_data_length {
             break;
         }
         let extent_bytes = extent.clusters.saturating_mul(geom.bytes_per_cluster);
         if extent.lcn < 0 {
-            let skipped = extent_bytes.min(geom.mft_valid_data_length - bytes_consumed);
-            record_index = record_index.saturating_add(skipped / record_size as u64);
-            bytes_consumed = bytes_consumed.saturating_add(skipped);
+            let skipped = extent_bytes.min(geom.mft_valid_data_length - cursor.stream_pos());
+            cursor.skip_sparse(skipped);
             continue;
         }
 
         let mut extent_pos = 0u64;
         let base_disk_offset = extent.lcn.saturating_mul(geom.bytes_per_cluster as i64);
 
-        while extent_pos < extent_bytes && bytes_consumed < geom.mft_valid_data_length {
+        while extent_pos < extent_bytes && cursor.stream_pos() < geom.mft_valid_data_length {
             if cancel.is_cancelled() {
                 return Err(crate::CoreError::Cancelled);
             }
 
-            let mft_rem = geom.mft_valid_data_length - bytes_consumed;
+            let mft_rem = geom.mft_valid_data_length - cursor.stream_pos();
             let ext_rem = extent_bytes - extent_pos;
             let valid_len = mft_rem.min(ext_rem).min(chunk_cap as u64) as usize;
             let aligned_len = valid_len
@@ -596,56 +743,45 @@ pub fn scan_ntfs_mft(
             }
             let usable = read_n.min(valid_len);
             extent_pos = extent_pos.saturating_add(usable as u64);
-            bytes_consumed = bytes_consumed.saturating_add(usable as u64);
 
-            let slice = if carry.is_empty() {
-                &mut read_buf[..usable]
-            } else {
-                work_buf.clear();
-                work_buf.extend_from_slice(&carry);
-                work_buf.extend_from_slice(&read_buf[..usable]);
-                carry.clear();
-                &mut work_buf[..]
-            };
+            let mut emitted_batch = false;
+            cursor.feed_data(&mut read_buf[..usable], |base_frn, batch| {
+                emitted_batch = true;
+                let chunk_records: Vec<ParsedMftRecord> = batch
+                    .par_chunks_mut(record_size)
+                    .enumerate()
+                    .filter_map(|(local_idx, rec_buf)| {
+                        match crate::scanner::mft_parser::parse_mft_record(
+                            rec_buf,
+                            NTFS_FIXUP_STRIDE,
+                        ) {
+                            Ok(Some(mut rec)) => {
+                                rec.frn = base_frn + local_idx as u64;
+                                if rec.is_dir {
+                                    folders_scanned.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    files_scanned.fetch_add(1, Ordering::Relaxed);
+                                    bytes_scanned.fetch_add(
+                                        rec.allocated_size.max(rec.logical_size),
+                                        Ordering::Relaxed,
+                                    );
+                                }
+                                Some(rec)
+                            }
+                            Ok(None) => None,
+                            Err(_) => {
+                                warnings_skipped.fetch_add(1, Ordering::Relaxed);
+                                None
+                            }
+                        }
+                    })
+                    .collect();
+                records.extend(chunk_records);
+            });
 
-            let full_len = (slice.len() / record_size) * record_size;
-            if full_len < slice.len() {
-                carry.extend_from_slice(&slice[full_len..]);
-            }
-            if full_len == 0 {
+            if !emitted_batch {
                 continue;
             }
-
-            let base_frn = record_index;
-            let chunk_records: Vec<ParsedMftRecord> = slice[..full_len]
-                .par_chunks_mut(record_size)
-                .enumerate()
-                .filter_map(|(local_idx, rec_buf)| {
-                    match crate::scanner::mft_parser::parse_mft_record(rec_buf, sector_size) {
-                        Ok(Some(mut rec)) => {
-                            rec.frn = base_frn + local_idx as u64;
-                            if rec.is_dir {
-                                folders_scanned.fetch_add(1, Ordering::Relaxed);
-                            } else {
-                                files_scanned.fetch_add(1, Ordering::Relaxed);
-                                bytes_scanned.fetch_add(
-                                    rec.allocated_size.max(rec.logical_size),
-                                    Ordering::Relaxed,
-                                );
-                            }
-                            Some(rec)
-                        }
-                        Ok(None) => None,
-                        Err(_) => {
-                            warnings_skipped.fetch_add(1, Ordering::Relaxed);
-                            None
-                        }
-                    }
-                })
-                .collect();
-
-            record_index = record_index.saturating_add((full_len / record_size) as u64);
-            records.extend(chunk_records);
 
             let elapsed_ms = start.elapsed().as_millis() as u64;
             if elapsed_ms.saturating_sub(last_progress_ms) >= PROGRESS_INTERVAL_MS {
@@ -853,5 +989,133 @@ mod tests {
         assert!(find_child(&store, keep, "ok.txt").is_some());
         assert_eq!(store.node(root).file_count, 1);
         assert_eq!(store.node(root).logical_size, 200);
+    }
+
+    #[test]
+    fn validates_4kn_geometry_and_aligns_chunk_cap_to_lcm() {
+        let g4k = validate_ntfs_geometry(4096, 4096, 1024, 1_048_576, 16).unwrap();
+        assert_eq!(g4k.bytes_per_sector, 4096);
+        assert_eq!(g4k.record_size, 1024);
+
+        let g4k_big = validate_ntfs_geometry(4096, 4096, 4096, 1_048_576, 16).unwrap();
+        assert_eq!(g4k_big.record_size, 4096);
+
+        assert!(validate_ntfs_geometry(512, 4096, 1024, 1_048_576, 16).is_ok());
+        assert!(validate_ntfs_geometry(4096, 4096, 768, 1_048_576, 16).is_err());
+        assert!(validate_ntfs_geometry(3072, 6144, 1024, 1_048_576, 16).is_err());
+        assert!(validate_ntfs_geometry(512, 1536, 1024, 1_048_576, 16).is_ok());
+
+        let cap_4k = compute_chunk_cap(1024, 4096);
+        assert_eq!(cap_4k % 4096, 0);
+        assert_eq!(cap_4k % 1024, 0);
+
+        let cap_lcm = compute_chunk_cap(1536, 4096);
+        assert_eq!(cap_lcm % 12_288, 0);
+    }
+
+    #[test]
+    fn stream_cursor_handles_sparse_holes_and_unaligned_extents_without_splice_or_frn_drift() {
+        // Case 1: unaligned data (512B) + sparse hole (1536B) -> record 2 at offset 2048
+        let mut cursor = MftStreamCursor::new(1024);
+        let mut part0 = vec![0xAAu8; 512];
+        let mut seen = Vec::new();
+        cursor.feed_data(&mut part0, |frn, buf| seen.push((frn, buf.to_vec())));
+        assert!(seen.is_empty());
+
+        cursor.skip_sparse(1536);
+        assert_eq!(cursor.stream_pos(), 2048);
+        let mut rec2 = vec![0x22u8; 1024];
+        cursor.feed_data(&mut rec2, |frn, buf| seen.push((frn, buf.to_vec())));
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, 2);
+        assert!(seen[0].1.iter().all(|&b| b == 0x22));
+
+        // Case 2: sparse hole ending mid-record (at 1536B) discards partial leading 512B
+        let mut cursor2 = MftStreamCursor::new(1024);
+        let mut pre = vec![0xBBu8; 512];
+        let mut seen2 = Vec::new();
+        cursor2.feed_data(&mut pre, |frn, buf| seen2.push((frn, buf.to_vec())));
+        cursor2.skip_sparse(1024); // stream_pos = 1536 (mid-record 1)
+        let mut after_hole = Vec::with_capacity(1536);
+        after_hole.extend_from_slice(&[0x11u8; 512]); // tail of missing record 1 -> discard
+        after_hole.extend_from_slice(&[0x33u8; 1024]); // complete record 2
+        cursor2.feed_data(&mut after_hole, |frn, buf| seen2.push((frn, buf.to_vec())));
+        assert_eq!(seen2.len(), 1);
+        assert_eq!(seen2[0].0, 2);
+        assert!(seen2[0].1.iter().all(|&b| b == 0x33));
+
+        // Case 3: consecutive unaligned data extents stitch cleanly without drift
+        let mut cursor3 = MftStreamCursor::new(1024);
+        let mut seen3 = Vec::new();
+        let mut c0 = vec![0x44u8; 512];
+        let mut c1 = vec![0x55u8; 1024];
+        c1[..512].fill(0x44);
+        let mut c2 = vec![0x55u8; 512];
+        cursor3.feed_data(&mut c0, |frn, buf| seen3.push((frn, buf.to_vec())));
+        cursor3.feed_data(&mut c1, |frn, buf| seen3.push((frn, buf.to_vec())));
+        cursor3.feed_data(&mut c2, |frn, buf| seen3.push((frn, buf.to_vec())));
+        assert_eq!(seen3.len(), 2);
+        assert_eq!(seen3[0].0, 0);
+        assert!(seen3[0].1.iter().all(|&b| b == 0x44));
+        assert_eq!(seen3[1].0, 1);
+        assert!(seen3[1].1.iter().all(|&b| b == 0x55));
+    }
+
+    fn build_rpb(starting_vcn: i64, entries: &[(i64, i64)]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(16 + entries.len() * 16);
+        buf.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&starting_vcn.to_le_bytes());
+        for &(next_vcn, lcn) in entries {
+            buf.extend_from_slice(&next_vcn.to_le_bytes());
+            buf.extend_from_slice(&lcn.to_le_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn decode_retrieval_pointers_validates_pagination_and_trims_overlap() {
+        let mut out = Vec::new();
+        assert!(decode_retrieval_pointers(&[0u8; 8], 0, true, &mut out).is_err());
+
+        let empty = build_rpb(0, &[]);
+        assert!(decode_retrieval_pointers(&empty, 0, true, &mut out).is_err());
+        assert_eq!(decode_retrieval_pointers(&empty, 0, false, &mut out), Ok(None));
+
+        let non_advancing = build_rpb(10, &[(10, 500)]);
+        assert!(decode_retrieval_pointers(&non_advancing, 10, true, &mut out).is_err());
+
+        let gap = build_rpb(12, &[(20, 500)]);
+        assert!(decode_retrieval_pointers(&gap, 10, false, &mut out).is_err());
+
+        let truncated_entry = build_rpb(0, &[(10, 100)]);
+        assert!(decode_retrieval_pointers(&truncated_entry[..24], 0, false, &mut out).is_err());
+
+        let page1 = build_rpb(0, &[(10, 100), (14, -1)]);
+        let next = decode_retrieval_pointers(&page1, 0, true, &mut out).unwrap();
+        assert_eq!(next, Some(14));
+
+        // Simulate overlapping StartingVcn = 12 (2 clusters before expected 14)
+        let page2 = build_rpb(12, &[(16, -1), (22, 200)]);
+        let done = decode_retrieval_pointers(&page2, 14, false, &mut out).unwrap();
+        assert_eq!(done, None);
+        assert_eq!(
+            out,
+            vec![
+                MftExtent { lcn: 100, clusters: 10 },
+                MftExtent { lcn: -1, clusters: 4 },
+                MftExtent { lcn: -1, clusters: 2 },
+                MftExtent { lcn: 200, clusters: 6 },
+            ]
+        );
+
+        // Overlapping non-sparse extent trims LCN forward accurately
+        let mut out_trim = Vec::new();
+        let overlap_data = build_rpb(5, &[(15, 1000)]);
+        assert_eq!(
+            decode_retrieval_pointers(&overlap_data, 8, false, &mut out_trim),
+            Ok(None)
+        );
+        assert_eq!(out_trim, vec![MftExtent { lcn: 1003, clusters: 7 }]);
     }
 }
