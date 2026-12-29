@@ -377,4 +377,54 @@ describe("Smart Safety Insights (assessPathSafety)", () => {
     expect(analysis.coveredByMap.get("/users/alice/projects/cuadisk/target")).toBe("cuadisk");
     expect(analysis.effectiveBytes).toBe(5_000_000_000);
   });
+
+  it("keeps /Applications bundle internals and system /Library/Caches as caution while preserving user safe paths", () => {
+    expect(
+      assessPathSafety({
+        name: "dist",
+        path: "/Applications/Foo.app/Contents/Resources/app/dist",
+        isDir: true,
+      })?.tier,
+    ).toBe("caution");
+
+    expect(
+      assessPathSafety({
+        name: "node_modules",
+        path: "/Applications/Foo.app/Contents/Resources/node_modules",
+        isDir: true,
+      })?.tier,
+    ).toBe("caution");
+
+    expect(
+      assessPathSafety({
+        name: "Caches",
+        path: "/Library/Caches",
+        isDir: true,
+      })?.tier,
+    ).toBe("caution");
+
+    expect(
+      assessPathSafety({
+        name: "Homebrew",
+        path: "/Users/alice/Library/Caches/Homebrew",
+        isDir: true,
+      })?.tier,
+    ).toBe("safe");
+
+    expect(
+      assessPathSafety({
+        name: "node_modules",
+        path: "/Users/alice/Documents/repo/node_modules",
+        isDir: true,
+      })?.tier,
+    ).toBe("safe");
+
+    const regularTargetFile = assessPathSafety({
+      name: "target",
+      path: "/Users/alice/Documents/target",
+      isDir: false,
+    });
+    expect(regularTargetFile?.tier).toBe("caution");
+    expect(regularTargetFile?.consequenceKey).toBe("safety.consequence.general");
+  });
 });

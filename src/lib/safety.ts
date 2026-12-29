@@ -283,7 +283,22 @@ export function assessPathSafety(input: {
       };
     }
 
-    // 2. Safe macOS & Linux caches, temp, Trash, and developer build artifacts
+    // 2. macOS root /Applications and /Library paths always require caution
+    // (evaluated before generic safe dir names so bundle internals like
+    // /Applications/Foo.app/Contents/Resources/node_modules or /Library/Caches
+    // are never marked safe to delete)
+    if (
+      matchesPrefixPath(posixNorm, "/applications") ||
+      matchesPrefixPath(posixNorm, "/library")
+    ) {
+      return {
+        tier: "caution",
+        reasonKey: "safety.reason.review",
+        consequenceKey: "safety.consequence.general",
+      };
+    }
+
+    // 3. Safe macOS & Linux caches, temp, Trash, and developer build artifacts
     const isMacSafePath =
       matchesPrefixPath(posixNorm, "/private/tmp") ||
       (macUserRel !== null &&
@@ -325,7 +340,7 @@ export function assessPathSafety(input: {
       };
     }
 
-    // 3. Safe compressed/rotated logs & temp files
+    // 4. Safe compressed/rotated logs & temp files
     if (
       !input.isDir &&
       (nameLower.endsWith(".log.gz") || nameLower.endsWith(".old") || nameLower.endsWith(".tmp"))
@@ -337,19 +352,17 @@ export function assessPathSafety(input: {
       };
     }
 
-    // 4. Caution macOS app/user data & Linux service directories
-    const isMacCautionPath =
-      matchesPrefixPath(posixNorm, "/applications") ||
-      matchesPrefixPath(posixNorm, "/library") ||
-      (macUserRel !== null &&
-        (matchesPrefixPath(macUserRel, "/library/application support") ||
-          matchesPrefixPath(macUserRel, "/library/containers") ||
-          matchesPrefixPath(macUserRel, "/documents") ||
-          matchesPrefixPath(macUserRel, "/desktop") ||
-          matchesPrefixPath(macUserRel, "/pictures")));
+    // 5. Caution user-scoped macOS data & Linux service directories
+    const isMacUserCautionPath =
+      macUserRel !== null &&
+      (matchesPrefixPath(macUserRel, "/library/application support") ||
+        matchesPrefixPath(macUserRel, "/library/containers") ||
+        matchesPrefixPath(macUserRel, "/documents") ||
+        matchesPrefixPath(macUserRel, "/desktop") ||
+        matchesPrefixPath(macUserRel, "/pictures"));
 
     if (
-      isMacCautionPath ||
+      isMacUserCautionPath ||
       matchesPrefixPath(posixNorm, "/var/lib/docker") ||
       posixNorm === "/var/www" ||
       (input.isDir &&
@@ -359,10 +372,7 @@ export function assessPathSafety(input: {
       return {
         tier: "caution",
         reasonKey: "safety.reason.review",
-        consequenceKey:
-          nameLower === "target"
-            ? "safety.consequence.rustTarget"
-            : "safety.consequence.general",
+        consequenceKey: "safety.consequence.general",
       };
     }
 
