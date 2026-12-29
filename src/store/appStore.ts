@@ -1,14 +1,17 @@
 import { useSyncExternalStore } from "react";
 import { buildTabLabel } from "../lib/format";
+import { isRootPath, normalizePathKey } from "../lib/path";
 import type {
   AppSettings,
   AppSettingsResponse,
   DensityMode,
+  DiskAccessStatus,
   DriveInfo,
   FilterSpec,
   Locale,
   OpenSnapshotTabResult,
   OpsProgressEvent,
+  PlatformCapabilities,
   ScanErrorEvent,
   ScanMode,
   ScanProgressEvent,
@@ -20,6 +23,36 @@ import type {
   UnitMode,
   ViewTab,
 } from "../types/api";
+
+export const DEFAULT_WINDOWS_PLATFORM: PlatformCapabilities = {
+  os: "windows",
+  pathSeparator: "\\",
+  titlebarStyle: "customWindows",
+  elevationModel: "uacAdmin",
+  dedupStrategy: "ntfsHardlink",
+  supportsMft: true,
+  supportsExplorerMenu: true,
+  supportsPortableMode: true,
+  supportsSystemBloat: true,
+  fileManagerName: "Explorer",
+  trashName: "Recycle Bin",
+  shortcutModifier: "Ctrl",
+};
+
+export const MACOS_PLATFORM_PRESET: PlatformCapabilities = {
+  os: "macos",
+  pathSeparator: "/",
+  titlebarStyle: "macosOverlay",
+  elevationModel: "fullDiskAccess",
+  dedupStrategy: "apfsClone",
+  supportsMft: false,
+  supportsExplorerMenu: false,
+  supportsPortableMode: false,
+  supportsSystemBloat: true,
+  fileManagerName: "Finder",
+  trashName: "Trash",
+  shortcutModifier: "⌘",
+};
 
 export type ScanTabStatus = "scanning" | "ready" | "error" | "cancelled";
 
@@ -77,6 +110,8 @@ export interface AppStoreState {
   rightPaneOpen: boolean;
   treemapDockOpen: boolean;
   hoveredNodeId: number | null;
+  platform: PlatformCapabilities;
+  diskAccess: DiskAccessStatus | null;
   isElevated: boolean;
   filterBarText: string;
   activeOp: OpsProgressEvent | null;
@@ -89,6 +124,8 @@ export interface AppStoreState {
   stagedExpanded: boolean;
 
   setDrives: (drives: DriveInfo[]) => void;
+  setPlatform: (platform: PlatformCapabilities) => void;
+  setDiskAccess: (diskAccess: DiskAccessStatus | null) => void;
   setIsElevated: (elevated: boolean) => void;
   setSelectedTargets: (targets: string[]) => void;
   toggleTarget: (target: string) => void;
@@ -188,6 +225,8 @@ function createInitialData() {
     rightPaneOpen: true,
     treemapDockOpen: false,
     hoveredNodeId: null as number | null,
+    platform: DEFAULT_WINDOWS_PLATFORM,
+    diskAccess: null as DiskAccessStatus | null,
     isElevated: false,
     filterBarText: "",
     activeOp: null as OpsProgressEvent | null,
@@ -223,6 +262,10 @@ function createActions(): Omit<
             : prev.selectedTargets,
       })),
 
+    setPlatform: (platform) => updateState(() => ({ platform })),
+
+    setDiskAccess: (diskAccess) => updateState(() => ({ diskAccess })),
+
     setIsElevated: (isElevated) => updateState(() => ({ isElevated })),
 
     setSelectedTargets: (targets) =>
@@ -232,13 +275,14 @@ function createActions(): Omit<
 
     toggleTarget: (target) =>
       updateState((prev) => {
+        const targetKey = normalizePathKey(target);
         const exists = prev.selectedTargets.some(
-          (item) => item.toLowerCase() === target.toLowerCase(),
+          (item) => normalizePathKey(item) === targetKey,
         );
         return {
           selectedTargets: exists
             ? prev.selectedTargets.filter(
-                (item) => item.toLowerCase() !== target.toLowerCase(),
+                (item) => normalizePathKey(item) !== targetKey,
               )
             : [...prev.selectedTargets, target],
         };
@@ -729,20 +773,15 @@ function createActions(): Omit<
 
     stageItems: (items) => {
       let added = 0;
-      const normKey = (p: string) => p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-      const isRootPath = (p: string) => {
-        const trimmed = p.trim();
-        return /^[a-zA-Z]:\\?$/.test(trimmed) || trimmed === "/";
-      };
 
       updateState((prev) => {
-        const existingKeys = new Set(prev.stagedItems.map((it) => normKey(it.path)));
+        const existingKeys = new Set(prev.stagedItems.map((it) => normalizePathKey(it.path)));
         const next = [...prev.stagedItems];
         for (const item of items) {
           if (!item.path || isRootPath(item.path)) {
             continue;
           }
-          const key = normKey(item.path);
+          const key = normalizePathKey(item.path);
           if (existingKeys.has(key)) {
             continue;
           }
@@ -762,11 +801,9 @@ function createActions(): Omit<
     },
 
     unstageItem: (path) => {
-      const target = path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+      const target = normalizePathKey(path);
       updateState((prev) => {
-        const next = prev.stagedItems.filter(
-          (it) => it.path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase() !== target,
-        );
+        const next = prev.stagedItems.filter((it) => normalizePathKey(it.path) !== target);
         return {
           stagedItems: next,
           stagedExpanded: next.length === 0 ? false : prev.stagedExpanded,

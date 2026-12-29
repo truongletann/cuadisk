@@ -29,14 +29,23 @@ import { StagingCollector } from "./components/StagingCollector";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { isFilterSpecEmpty } from "./lib/filter";
-import { formatBytes, formatCount, formatDuration, formatScanMode } from "./lib/format";
+import {
+  computeStorageTotals,
+  deduplicateStoragePools,
+  formatBytes,
+  formatCount,
+  formatDuration,
+  formatScanMode,
+} from "./lib/format";
 import { t } from "./lib/i18n";
 import {
   cancelScan,
+  checkDiskAccess,
   clearTreeFilter,
   closeScan,
   getDrives,
   getInitialTargets,
+  getPlatformCapabilities,
   importCsvScan,
   isElevated as fetchIsElevated,
   isTauriRuntime,
@@ -55,6 +64,7 @@ import {
   startSshScan,
   syncAutoBaseline,
 } from "./lib/ipc";
+import { normalizePathKey } from "./lib/path";
 import { getActiveTab, useAppStore } from "./store/appStore";
 import type { FilterSpec, SshTargetConfig } from "./types/api";
 
@@ -66,6 +76,15 @@ function capacityLevel(percentUsed: number): "ok" | "warn" | "danger" {
   if (percentUsed >= 90) return "danger";
   if (percentUsed >= 75) return "warn";
   return "ok";
+}
+
+function optionalIpc<T extends (...args: never[]) => unknown>(getter: () => T): T | null {
+  try {
+    const fn = getter();
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
 }
 
 export default function App() {
@@ -83,17 +102,7 @@ export default function App() {
   const setToastError = useAppStore((s) => s.setToastError);
   const activeTab = useAppStore(getActiveTab);
 
-  const storageTotals = useMemo(() => {
-    let total = 0;
-    let free = 0;
-    for (const d of drives) {
-      total += Math.max(0, d.totalBytes);
-      free += Math.max(0, d.freeBytes);
-    }
-    const used = Math.max(0, total - free);
-    const usedPct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-    return { total, free, used, usedPct };
-  }, [drives]);
+  const storageTotals = useMemo(() => computeStorageTotals(drives), [drives]);
 
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -123,13 +132,49 @@ export default function App() {
 
     const store = useAppStore.getState();
 
-    fetchIsElevated()
-      .then((elevated) => {
-        if (!disposed) store.setIsElevated(elevated);
-      })
-      .catch(() => {
-        // Ignore non-fatal elevation query failure during startup
-      });
+    const fetchPlatform = optionalIpc(() => getPlatformCapabilities);
+    if (fetchPlatform) {
+      fetchPlatform()
+        .then((caps) => {
+          if (!disposed) useAppStore.getState().setPlatform(caps);
+        })
+        .catch(() => {
+          // Ignore non-fatal platform capabilities failure during startup
+        });
+    }
+
+    const fetchDiskAccess = optionalIpc(() => checkDiskAccess);
+    const fetchElevated = optionalIpc(() => fetchIsElevated);
+
+    if (fetchDiskAccess) {
+      fetchDiskAccess()
+        .then((access) => {
+          if (!disposed) {
+            const live = useAppStore.getState();
+            live.setDiskAccess(access);
+            live.setIsElevated(access.granted);
+          }
+        })
+        .catch(() => {
+          if (!disposed && fetchElevated) {
+            fetchElevated()
+              .then((elevated) => {
+                if (!disposed) useAppStore.getState().setIsElevated(elevated);
+              })
+              .catch(() => {
+                // Ignore non-fatal elevation query failure during startup
+              });
+          }
+        });
+    } else if (fetchElevated) {
+      fetchElevated()
+        .then((elevated) => {
+          if (!disposed) useAppStore.getState().setIsElevated(elevated);
+        })
+        .catch(() => {
+          // Ignore non-fatal elevation query failure during startup
+        });
+    }
 
     getDrives()
       .then((list) => {
@@ -734,7 +779,7 @@ export default function App() {
                       const circumference = 2 * Math.PI * radius;
                       const drivePalette = ["#2563eb", "#06b6d4", "#10b981", "#f59e0b", "#8b5cf6"];
                       let offsetAcc = 0;
-                      const segments = drives.map((d, idx) => {
+                      const segments = deduplicateStoragePools(drives).map((d, idx) => {
                         const used = Math.max(0, d.totalBytes - d.freeBytes);
                         const frac = storageTotals.total > 0 ? used / storageTotals.total : 0;
                         const length = Math.max(0, frac * circumference);
@@ -1195,8 +1240,7 @@ export default function App() {
                           !tb.isSnapshot &&
                           !tb.isSsh &&
                           tb.mode !== "ssh" &&
-                          tb.rootPath.replace(/\\+$/, "").toLowerCase() ===
-                            root.replace(/\\+$/, "").toLowerCase(),
+                          normalizePathKey(tb.rootPath) === normalizePathKey(root),
                       );
                     if (existing) {
                       useAppStore.getState().setActiveTab(existing.id);

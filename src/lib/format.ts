@@ -1,4 +1,5 @@
-import type { ScanMode, UnitMode } from "../types/api";
+import type { DriveInfo, ScanMode, UnitMode } from "../types/api";
+import { basename, parentPath } from "./path";
 
 const KB = 1024;
 const MB = KB * 1024;
@@ -91,6 +92,10 @@ export function formatScanMode(mode: ScanMode | null | undefined): string {
       return "NTFS MFT";
     case "win32":
       return "Win32";
+    case "apfs":
+      return "APFS";
+    case "posix":
+      return "POSIX";
     case "combined":
       return "Combined";
     case "importedCsv":
@@ -102,6 +107,10 @@ export function formatScanMode(mode: ScanMode | null | undefined): string {
   }
 }
 
+export function formatParentPath(path: string): string {
+  return parentPath(path);
+}
+
 export function buildTabLabel(targets: string[], rootPath?: string): string {
   if (targets.length > 1) {
     return "[Combined]";
@@ -110,14 +119,47 @@ export function buildTabLabel(targets: string[], rootPath?: string): string {
   if (orig.startsWith("ssh://")) {
     return orig.slice(6);
   }
-  const raw = orig.replace(/\//g, "\\");
-  if (!raw) {
+  if (!orig) {
     return "Scan";
   }
-  if (/^[a-zA-Z]:\\?$/.test(raw)) {
-    return `${raw[0].toUpperCase()}:\\`;
+  return basename(orig) || "Scan";
+}
+
+export interface StorageTotals {
+  total: number;
+  free: number;
+  used: number;
+  usedPct: number;
+}
+
+/**
+ * Deduplicates volumes that share the same physical storage pool (e.g. APFS
+ * containers sharing `storagePoolId: "disk3"`) so total/free space is counted once.
+ */
+export function deduplicateStoragePools(drives: ReadonlyArray<DriveInfo>): DriveInfo[] {
+  const seenPools = new Set<string>();
+  const unique: DriveInfo[] = [];
+  for (const drive of drives) {
+    const poolId = drive.storagePoolId?.trim();
+    if (poolId) {
+      if (seenPools.has(poolId)) {
+        continue;
+      }
+      seenPools.add(poolId);
+    }
+    unique.push(drive);
   }
-  const trimmed = raw.replace(/\\+$/, "");
-  const sep = trimmed.lastIndexOf("\\");
-  return sep >= 0 && sep + 1 < trimmed.length ? trimmed.slice(sep + 1) : trimmed;
+  return unique;
+}
+
+export function computeStorageTotals(drives: ReadonlyArray<DriveInfo>): StorageTotals {
+  let total = 0;
+  let free = 0;
+  for (const d of deduplicateStoragePools(drives)) {
+    total += Math.max(0, d.totalBytes);
+    free += Math.max(0, d.freeBytes);
+  }
+  const used = Math.max(0, total - free);
+  const usedPct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+  return { total, free, used, usedPct };
 }

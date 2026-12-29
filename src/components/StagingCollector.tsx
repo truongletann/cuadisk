@@ -14,11 +14,8 @@ import {
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { deleteNodes, getDrives, isTauriRuntime, openExplorer } from "../lib/ipc";
-import {
-  analyzeStagedItems,
-  assessPathSafety,
-  normalizeWinPathKey,
-} from "../lib/safety";
+import { isDescendantPath, normalizePathKey } from "../lib/path";
+import { analyzeStagedItems, assessPathSafety } from "../lib/safety";
 import { getActiveTab, useAppStore, type StagedCleanupItem } from "../store/appStore";
 import { NODE_FLAGS, type DeleteMode } from "../types/api";
 import { ConfirmDeleteModal } from "./ContextMenu";
@@ -137,7 +134,7 @@ export function StagingCollector() {
             mode,
           });
           for (const [errPath, msg] of res.report.errors) {
-            failedPaths.add(normalizeWinPathKey(errPath));
+            failedPaths.add(normalizePathKey(errPath));
             errors.push(`${errPath}: ${msg}`);
           }
 
@@ -156,9 +153,9 @@ export function StagingCollector() {
           if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
             continue;
           }
-          const norm = normalizeWinPathKey(it.path);
+          const norm = normalizePathKey(it.path);
           const coveredParentFailed = Array.from(failedPaths).some(
-            (fp) => norm === fp || norm.startsWith(`${fp}\\`),
+            (fp) => norm === fp || isDescendantPath(fp, norm),
           );
           if (!coveredParentFailed) {
             unstageItem(it.path);
@@ -254,7 +251,7 @@ export function StagingCollector() {
           </div>
 
           {stagedItems.map((item) => {
-            const norm = normalizeWinPathKey(item.path);
+            const norm = normalizePathKey(item.path);
             const coveredBy = analysis.coveredByMap.get(norm);
             const isCloud = ((item.flags ?? 0) & NODE_FLAGS.CLOUD_OFFLINE) !== 0;
             const safety = assessPathSafety({
