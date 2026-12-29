@@ -34,12 +34,16 @@
 
 ## Cài đặt & sử dụng
 
-### Cài nhanh (PowerShell — không cần quyền Admin)
+### 1. Bộ cài Windows chuẩn (Khuyên dùng)
+Tải **[cuadisk-setup.exe](https://github.com/truongletann/cuadisk/releases/latest/download/cuadisk-setup.exe)**, bấm đúp để cài vào máy (tự tạo lối tắt Start Menu và hiện trong **Settings → Installed Apps** để gỡ sạch 1 bấm, không cần quyền Admin).
+
+### 2. Bản Portable (chạy ngay, không cài đặt)
+Tải **[cuadisk-portable.zip](https://github.com/truongletann/cuadisk/releases/latest/download/cuadisk-portable.zip)**, giải nén và chạy `cuadisk.exe` ngay (đã kèm sẵn file `cuadisk.portable` để lưu toàn bộ cấu hình ngay trong thư mục giải nén).
+
+### 3. Cài nhanh qua PowerShell (hoặc `core47.xyz/tools/setup`)
 ```powershell
 irm https://raw.githubusercontent.com/truongletann/cuadisk/main/scripts/install.ps1 | iex
 ```
-
-Hoặc tải trực tiếp bản portable [cuadisk.exe](https://github.com/truongletann/cuadisk/releases/latest) và chạy ngay không cần cài đặt.
 
 ### Sử dụng qua CLI
 ```powershell
