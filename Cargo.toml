@@ -26,6 +26,7 @@ zstd = "0.13"
 postcard = { version = "1", features = ["use-std"] }
 tauri = "2.13"
 tauri-build = "2.8"
+tauri-plugin-dialog = "2"
 clap = { version = "4", features = ["derive"] }
 cuadisk-core = { path = "crates/cuadisk-core" }
 

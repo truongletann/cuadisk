@@ -2,7 +2,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::Parser;
-use cuadisk_core::{is_portable_mode, load_settings, resolve_settings_path};
+use cuadisk_core::{
+    current_platform_capabilities, is_portable_mode, load_settings, resolve_settings_path,
+    ElevationModel,
+};
 
 pub mod cli;
 mod commands;
@@ -17,6 +20,46 @@ fn attach_parent_console() {
 
 #[cfg(not(windows))]
 fn attach_parent_console() {}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_menu<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{MenuBuilder, SubmenuBuilder};
+
+    let app_menu = SubmenuBuilder::new(handle, "cuadisk")
+        .about(None)
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(handle, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(handle, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .close_window()
+        .build()?;
+
+    MenuBuilder::new(handle)
+        .item(&app_menu)
+        .item(&edit_menu)
+        .item(&window_menu)
+        .build()
+}
 
 pub fn entry() -> i32 {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
@@ -48,7 +91,11 @@ pub fn entry() -> i32 {
     let portable_mode = is_portable_mode(&exe_dir);
     let settings = load_settings(&settings_path).unwrap_or_default();
 
-    if !args.elevated_relaunch && settings.always_elevate && !commands::is_process_elevated() {
+    if !args.elevated_relaunch
+        && current_platform_capabilities().elevation_model == ElevationModel::UacAdmin
+        && settings.always_elevate
+        && !commands::is_process_elevated()
+    {
         let mut relaunch_args = vec!["--elevated-relaunch".to_owned()];
         relaunch_args.extend(args.targets.iter().cloned());
         if commands::launch_elevated_self_with_args(&relaunch_args).is_ok() {
@@ -71,13 +118,38 @@ pub fn run() {
 
 pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mode: bool) {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(commands::AppState::with_startup(
             initial_targets,
             settings_path,
             portable_mode,
         ))
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            {
+                let menu = build_macos_menu(app.handle())?;
+                app.set_menu(menu)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                use tauri::Manager;
+                window
+                    .app_handle()
+                    .state::<commands::AppState>()
+                    .cancel_all_active();
+                #[cfg(target_os = "macos")]
+                window.app_handle().exit(0);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_initial_targets,
+            commands::get_platform_capabilities,
+            commands::check_disk_access,
+            commands::open_disk_access_settings,
             commands::load_settings_cmd,
             commands::save_settings_cmd,
             commands::set_explorer_context_menu,
@@ -126,7 +198,9 @@ pub fn run_gui(initial_targets: Vec<String>, settings_path: PathBuf, portable_mo
             commands::sync_auto_baseline_cmd,
             commands::export_report,
             commands::import_csv_scan,
+            commands::get_system_bloat,
             commands::get_windows_bloat,
+            commands::launch_system_tool,
             commands::launch_windows_tool,
         ])
         .run(tauri::generate_context!())
@@ -149,5 +223,11 @@ mod tests {
             index.is_some(),
             "embedded Tauri asset bundle must include index.html from ../dist"
         );
+    }
+
+    #[test]
+    fn macos_menu_builder_typechecks_with_tauri_wry() {
+        let _: fn(&tauri::AppHandle<tauri::Wry>) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> =
+            super::build_macos_menu::<tauri::Wry>;
     }
 }
