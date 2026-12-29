@@ -470,67 +470,146 @@ fn extract_project_name(store: &ScanStore, project_dir: NodeId, project_path: &s
     project_path.to_string()
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn macos_global_cache_specs(home: &Path) -> Vec<GlobalCacheSpec> {
+    let base = normalize_display_target(&home.to_string_lossy());
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let join_posix = |rel: &str| {
+        if base == "/" {
+            format!("/{rel}")
+        } else {
+            format!("{base}/{rel}")
+        }
+    };
+
+    vec![
+        GlobalCacheSpec {
+            kind: "pip-cache",
+            display_name: "pip cache",
+            path: join_posix("Library/Caches/pip"),
+        },
+        GlobalCacheSpec {
+            kind: "uv-cache",
+            display_name: "uv cache",
+            path: join_posix("Library/Caches/uv"),
+        },
+        GlobalCacheSpec {
+            kind: "homebrew-cache",
+            display_name: "Homebrew cache",
+            path: join_posix("Library/Caches/Homebrew"),
+        },
+        GlobalCacheSpec {
+            kind: "pnpm-store",
+            display_name: "pnpm store",
+            path: join_posix("Library/pnpm/store"),
+        },
+        GlobalCacheSpec {
+            kind: "npm-cache",
+            display_name: "npm cache",
+            path: join_posix(".npm/_cacache"),
+        },
+        GlobalCacheSpec {
+            kind: "cargo-cache",
+            display_name: "Cargo registry cache",
+            path: join_posix(".cargo/registry/cache"),
+        },
+        GlobalCacheSpec {
+            kind: "gradle-caches",
+            display_name: "Gradle caches",
+            path: join_posix(".gradle/caches"),
+        },
+        GlobalCacheSpec {
+            kind: "nuget-packages",
+            display_name: "NuGet packages",
+            path: join_posix(".nuget/packages"),
+        },
+        GlobalCacheSpec {
+            kind: "xcode-derived-data",
+            display_name: "Xcode DerivedData",
+            path: join_posix("Library/Developer/Xcode/DerivedData"),
+        },
+    ]
+}
+
 fn default_global_cache_specs() -> Vec<GlobalCacheSpec> {
-    let mut specs = Vec::new();
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        let base = Path::new(&local_app_data);
-        if !base.as_os_str().is_empty() {
-            specs.push(GlobalCacheSpec {
-                kind: "npm-cache",
-                display_name: "npm cache",
-                path: base.join("npm-cache").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "pnpm-store",
-                display_name: "pnpm store",
-                path: base.join("pnpm").join("store").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "pip-cache",
-                display_name: "pip cache",
-                path: base.join("pip").join("cache").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "uv-cache",
-                display_name: "uv cache",
-                path: base.join("uv").join("cache").to_string_lossy().to_string(),
-            });
-        }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| macos_global_cache_specs(Path::new(&home)))
+            .unwrap_or_default()
     }
-    if let Some(user_profile) = std::env::var_os("USERPROFILE") {
-        let base = Path::new(&user_profile);
-        if !base.as_os_str().is_empty() {
-            specs.push(GlobalCacheSpec {
-                kind: "cargo-cache",
-                display_name: "Cargo registry cache",
-                path: base
-                    .join(".cargo")
-                    .join("registry")
-                    .join("cache")
-                    .to_string_lossy()
-                    .to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "nuget-packages",
-                display_name: "NuGet packages",
-                path: base
-                    .join(".nuget")
-                    .join("packages")
-                    .to_string_lossy()
-                    .to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "gradle-caches",
-                display_name: "Gradle caches",
-                path: base
-                    .join(".gradle")
-                    .join("caches")
-                    .to_string_lossy()
-                    .to_string(),
-            });
+
+    #[cfg(windows)]
+    {
+        let mut specs = Vec::new();
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let base = Path::new(&local_app_data);
+            if !base.as_os_str().is_empty() {
+                specs.push(GlobalCacheSpec {
+                    kind: "npm-cache",
+                    display_name: "npm cache",
+                    path: base.join("npm-cache").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "pnpm-store",
+                    display_name: "pnpm store",
+                    path: base.join("pnpm").join("store").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "pip-cache",
+                    display_name: "pip cache",
+                    path: base.join("pip").join("cache").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "uv-cache",
+                    display_name: "uv cache",
+                    path: base.join("uv").join("cache").to_string_lossy().to_string(),
+                });
+            }
         }
+        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+            let base = Path::new(&user_profile);
+            if !base.as_os_str().is_empty() {
+                specs.push(GlobalCacheSpec {
+                    kind: "cargo-cache",
+                    display_name: "Cargo registry cache",
+                    path: base
+                        .join(".cargo")
+                        .join("registry")
+                        .join("cache")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "nuget-packages",
+                    display_name: "NuGet packages",
+                    path: base
+                        .join(".nuget")
+                        .join("packages")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "gradle-caches",
+                    display_name: "Gradle caches",
+                    path: base
+                        .join(".gradle")
+                        .join("caches")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+            }
+        }
+        specs
     }
-    specs
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Vec::new()
+    }
 }
 
 fn find_dir_node_by_path(store: &ScanStore, target_norm: &str) -> Option<NodeId> {
@@ -1391,6 +1470,39 @@ mod tests {
             "\"isGlobalCache\"",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
+        }
+    }
+
+    #[test]
+    fn macos_global_cache_specs_covers_expected_developer_paths() {
+        let specs = macos_global_cache_specs(Path::new("/Users/alice"));
+        let by_kind: HashMap<&str, &str> = specs
+            .iter()
+            .map(|s| (s.kind, s.path.as_str()))
+            .collect();
+
+        let expected = [
+            ("pip-cache", "/Users/alice/Library/Caches/pip"),
+            ("uv-cache", "/Users/alice/Library/Caches/uv"),
+            ("homebrew-cache", "/Users/alice/Library/Caches/Homebrew"),
+            ("pnpm-store", "/Users/alice/Library/pnpm/store"),
+            ("npm-cache", "/Users/alice/.npm/_cacache"),
+            ("cargo-cache", "/Users/alice/.cargo/registry/cache"),
+            ("gradle-caches", "/Users/alice/.gradle/caches"),
+            ("nuget-packages", "/Users/alice/.nuget/packages"),
+            (
+                "xcode-derived-data",
+                "/Users/alice/Library/Developer/Xcode/DerivedData",
+            ),
+        ];
+
+        assert_eq!(specs.len(), expected.len());
+        for (kind, path) in expected {
+            assert_eq!(
+                by_kind.get(kind).copied(),
+                Some(path),
+                "missing or mismatched macOS cache spec for {kind}"
+            );
         }
     }
 }

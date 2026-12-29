@@ -778,6 +778,7 @@ printf 'usercache\\t~/.cache\\t%s\\n' \"$(du_b \"$HOME/.cache\")\"";
             title: title.to_owned(),
             path: path.to_owned(),
             bytes,
+            size_label: None,
             explanation_key: explanation_key.to_owned(),
             safe_action: BloatAction::CopyCommand(cleanup_cmd.to_owned()),
         });

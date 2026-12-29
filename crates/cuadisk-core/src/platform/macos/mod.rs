@@ -1,4 +1,5 @@
 pub mod access;
+pub mod bloat;
 pub mod dedup;
 pub mod drives;
 pub mod file_ops;

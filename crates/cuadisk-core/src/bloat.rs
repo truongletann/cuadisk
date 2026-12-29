@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::scanner::{normalize_display_target, to_extended_path};
+#[cfg(windows)]
+use crate::scanner::to_extended_path;
+use crate::scanner::normalize_display_target;
 use crate::store::{NodeFlags, NodeId, ScanMode, ScanStore};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +23,8 @@ pub struct BloatItemDto {
     pub title: String,
     pub path: String,
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_label: Option<String>,
     pub explanation_key: String,
     pub safe_action: BloatAction,
 }
@@ -160,6 +164,59 @@ pub fn inspect_windows_bloat(store: Option<&ScanStore>) -> Vec<BloatItemDto> {
     inspect_bloat_layout(&roots, store)
 }
 
+#[derive(Debug, Clone)]
+pub enum SystemBloatCache {
+    Windows(StoreBloatCache),
+    Macos(crate::platform::macos::bloat::MacosStoreBloatCache),
+    Unsupported,
+}
+
+/// Captures matching platform system bloat sizes from an in-memory `ScanStore` so
+/// callers can release read locks before running disk fallbacks or CLI probes.
+pub fn snapshot_system_bloat_from_store(store: &ScanStore) -> SystemBloatCache {
+    #[cfg(windows)]
+    {
+        SystemBloatCache::Windows(snapshot_bloat_from_store(store))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        SystemBloatCache::Macos(
+            crate::platform::macos::bloat::snapshot_macos_bloat_from_store(store),
+        )
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = store;
+        SystemBloatCache::Unsupported
+    }
+}
+
+pub fn inspect_system_bloat_from_cache(cache: &SystemBloatCache) -> Vec<BloatItemDto> {
+    match cache {
+        SystemBloatCache::Windows(win) => inspect_bloat_from_cache(win),
+        SystemBloatCache::Macos(mac) => {
+            crate::platform::macos::bloat::inspect_macos_bloat_from_cache(mac)
+        }
+        SystemBloatCache::Unsupported => Vec::new(),
+    }
+}
+
+pub fn inspect_system_bloat(store: Option<&ScanStore>) -> Vec<BloatItemDto> {
+    #[cfg(windows)]
+    {
+        inspect_windows_bloat(store)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::bloat::inspect_macos_bloat(store)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = store;
+        Vec::new()
+    }
+}
+
 fn inspect_bloat_with_cache(
     roots: &BloatRoots,
     cache: Option<&StoreBloatCache>,
@@ -274,6 +331,7 @@ fn push_if_nonzero(
         title: title.to_string(),
         path: display_path(path),
         bytes,
+        size_label: None,
         explanation_key: explanation_key.to_string(),
         safe_action,
     });
@@ -312,6 +370,7 @@ fn inspect_wsl_vhdx(roots: &BloatRoots, cache: Option<&StoreBloatCache>) -> Opti
         title: "WSL2 / Docker Virtual Disks (.vhdx)".to_string(),
         path: primary_path,
         bytes: total_bytes,
+        size_label: None,
         explanation_key: "bloat.explain.wslVhdx".to_string(),
         safe_action: BloatAction::CopyCommand("wsl --shutdown".into()),
     })
@@ -1045,6 +1104,7 @@ mod tests {
             title: "Hibernation File (hiberfil.sys)".into(),
             path: r"C:\hiberfil.sys".into(),
             bytes: 4096,
+            size_label: None,
             explanation_key: "bloat.explain.hiberfil".into(),
             safe_action: BloatAction::CopyCommand("powercfg /h off".into()),
         };
@@ -1053,5 +1113,18 @@ mod tests {
         assert!(json.contains("\"safeAction\""));
         assert!(json.contains("\"kind\":\"copyCommand\""));
         assert!(json.contains("\"value\":\"powercfg /h off\""));
+        assert!(!json.contains("sizeLabel"));
+
+        // Deserializing legacy JSON without sizeLabel succeeds via #[serde(default)]
+        let decoded: BloatItemDto = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, dto);
+
+        let labeled = BloatItemDto {
+            size_label: Some("3 snapshots · APFS purgeable".into()),
+            ..dto
+        };
+        let labeled_json = serde_json::to_string(&labeled).unwrap();
+        assert!(labeled_json.contains("\"sizeLabel\":\"3 snapshots · APFS purgeable\""));
+        assert_eq!(serde_json::from_str::<BloatItemDto>(&labeled_json).unwrap(), labeled);
     }
 }

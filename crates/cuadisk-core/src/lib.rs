@@ -17,8 +17,10 @@ pub mod store;
 pub mod sweeper;
 
 pub use bloat::{
-    inspect_bloat_from_cache, inspect_bloat_layout, inspect_windows_bloat,
-    snapshot_bloat_from_store, BloatAction, BloatItemDto, BloatRoots, StoreBloatCache,
+    inspect_bloat_from_cache, inspect_bloat_layout, inspect_system_bloat,
+    inspect_system_bloat_from_cache, inspect_windows_bloat, snapshot_bloat_from_store,
+    snapshot_system_bloat_from_store, BloatAction, BloatItemDto, BloatRoots, StoreBloatCache,
+    SystemBloatCache,
 };
 pub use drives::{list_drives, DriveInfo};
 pub use duplicates::{
