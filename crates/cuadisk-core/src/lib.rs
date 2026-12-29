@@ -41,8 +41,8 @@ pub use owners::{
     OwnerCandidate, OwnerProgress,
 };
 pub use platform::{
-    current_platform_capabilities, DedupStrategy, DiskAccessStatus, ElevationModel,
-    PlatformCapabilities, PlatformOs, TitlebarStyle,
+    check_disk_access, current_platform_capabilities, open_disk_access_settings, DedupStrategy,
+    DiskAccessStatus, ElevationModel, PlatformCapabilities, PlatformOs, TitlebarStyle,
 };
 pub use query::{
     classify_extension, classify_extension_with_overrides, compute_charts, compute_treemap,

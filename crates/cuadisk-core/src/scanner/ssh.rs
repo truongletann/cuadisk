@@ -814,11 +814,16 @@ pub fn open_ssh_terminal(raw_cfg: &SshTargetConfig, remote_dir: &str) -> CoreRes
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::open_ssh_terminal_macos(&ssh_args)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = ssh_args;
         Err(CoreError::Other(
-            "open_ssh_terminal is only supported on Windows".into(),
+            "open_ssh_terminal is only supported on Windows and macOS".into(),
         ))
     }
 }

@@ -4,6 +4,8 @@ pub mod macos;
 pub mod path;
 #[cfg(unix)]
 pub mod posix_common;
+#[cfg(windows)]
+pub mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +127,43 @@ pub fn current_platform_capabilities() -> PlatformCapabilities {
     }
 }
 
+pub fn check_disk_access() -> DiskAccessStatus {
+    #[cfg(windows)]
+    {
+        windows::check_disk_access()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::access::check_disk_access()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        DiskAccessStatus {
+            granted: true,
+            model: ElevationModel::None,
+            can_open_settings: false,
+            detail: None,
+        }
+    }
+}
+
+pub fn open_disk_access_settings() -> crate::CoreResult<()> {
+    #[cfg(windows)]
+    {
+        windows::open_disk_access_settings()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::access::open_disk_access_settings()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(crate::CoreError::Other(
+            "open_disk_access_settings is only supported on macOS".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +266,27 @@ mod tests {
         assert_eq!(caps.os, PlatformOs::Macos);
         #[cfg(not(any(windows, target_os = "macos")))]
         assert_eq!(caps.os, PlatformOs::Linux);
+    }
+
+    #[test]
+    fn check_disk_access_matches_host_elevation_model() {
+        let status = check_disk_access();
+        #[cfg(windows)]
+        {
+            assert_eq!(status.model, ElevationModel::UacAdmin);
+            assert!(!status.can_open_settings);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(status.model, ElevationModel::FullDiskAccess);
+            assert!(status.can_open_settings);
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert_eq!(status.model, ElevationModel::None);
+            assert!(status.granted);
+            assert!(!status.can_open_settings);
+            assert!(open_disk_access_settings().is_err());
+        }
     }
 }

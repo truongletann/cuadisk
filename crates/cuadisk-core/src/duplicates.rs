@@ -175,6 +175,10 @@ fn partial_blake3(path: &Path, expected_size: u64, cancel: &ScanCancelToken) -> 
     if cancel.is_cancelled() {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::dedup::is_dataless_path(path) {
+        return None;
+    }
     let ext = to_extended_path(path);
     let mut file = File::open(ext).ok()?;
     let meta = file.metadata().ok()?;
@@ -223,6 +227,10 @@ pub(crate) fn full_blake3(
     cancel: &ScanCancelToken,
 ) -> Option<[u8; 32]> {
     if cancel.is_cancelled() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::dedup::is_dataless_path(path) {
         return None;
     }
     let ext = to_extended_path(path);
@@ -387,6 +395,13 @@ pub fn find_duplicates_from_candidates(
                 return None;
             }
             cands.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.node_id.cmp(&b.node_id)));
+            #[cfg(target_os = "macos")]
+            let cands = filter_shared_extent_candidates(cands, |a, b| {
+                crate::platform::macos::dedup::files_share_apfs_extents(a, b)
+            });
+            if cands.len() < 2 {
+                return None;
+            }
             let hash_hex = blake3::Hash::from_bytes(hash).to_hex().to_string();
             let node_ids = cands.iter().map(|c| c.node_id).collect();
             let paths = cands.into_iter().map(|c| c.path).collect();
@@ -410,6 +425,29 @@ pub fn find_duplicates_from_candidates(
     });
 
     Ok(groups)
+}
+
+/// Keep one representative per shared-extent equivalence class so APFS clones
+/// that already share physical data blocks are not re-flagged as redundant duplicates.
+#[cfg(any(target_os = "macos", test))]
+fn filter_shared_extent_candidates<F>(
+    cands: Vec<DuplicateCandidate>,
+    mut shares_extents: F,
+) -> Vec<DuplicateCandidate>
+where
+    F: FnMut(&Path, &Path) -> bool,
+{
+    let mut kept: Vec<DuplicateCandidate> = Vec::with_capacity(cands.len());
+    for cand in cands {
+        let cand_path = Path::new(&cand.path);
+        let already_cloned = kept
+            .iter()
+            .any(|existing| shares_extents(Path::new(&existing.path), cand_path));
+        if !already_cloned {
+            kept.push(cand);
+        }
+    }
+    kept
 }
 
 fn path_is_inside_folder(file_path_norm: &str, folder_norm: &str) -> bool {
@@ -569,7 +607,7 @@ pub fn deduplicate_hardlink_detailed(
     }
     #[cfg(target_os = "macos")]
     {
-        crate::platform::posix_common::deduplicate_posix_hardlink_detailed(
+        crate::platform::macos::dedup::deduplicate_apfs_clone_detailed(
             master_path,
             duplicate_paths,
         )
@@ -1506,5 +1544,102 @@ mod tests {
             as_master.errors
         );
         assert_eq!(std::fs::read(&master).unwrap(), vec![9u8; 4096]);
+    }
+
+    #[test]
+    fn duplicates_stage3_excludes_cloud_offline_nodes() {
+        let mut store = ScanStore::new("/Users/alice/iCloud".to_owned(), ScanMode::Apfs);
+        let root = store.root_id();
+        let local_a = store.add_node(
+            root,
+            "local_a.bin",
+            NodeFlags::empty(),
+            16_384,
+            16_384,
+            100,
+            100,
+            100,
+            1,
+        );
+        let local_b = store.add_node(
+            root,
+            "local_b.bin",
+            NodeFlags::empty(),
+            16_384,
+            16_384,
+            100,
+            100,
+            100,
+            2,
+        );
+        let cloud_a = store.add_node(
+            root,
+            "icloud_a.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            16_384,
+            0,
+            100,
+            100,
+            100,
+            3,
+        );
+        let cloud_b = store.add_node(
+            root,
+            "icloud_b.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            16_384,
+            0,
+            100,
+            100,
+            100,
+            4,
+        );
+        store.finalize_aggregation();
+
+        let candidates = collect_duplicate_candidates(&store, root, 0);
+        let ids: Vec<NodeId> = candidates.iter().map(|c| c.node_id).collect();
+        assert!(ids.contains(&local_a));
+        assert!(ids.contains(&local_b));
+        assert!(
+            !ids.contains(&cloud_a) && !ids.contains(&cloud_b),
+            "CLOUD_OFFLINE iCloud dataless files must never be collected for hashing: {candidates:?}"
+        );
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn filter_shared_extent_candidates_drops_already_cloned_pairs_and_keeps_distinct_copies() {
+        let make = |idx: u32, path: &str| DuplicateCandidate {
+            node_id: NodeId(idx),
+            path: path.to_owned(),
+            file_size: 16_384,
+            mtime_secs: 100,
+        };
+
+        // Pair that already shares extents collapses to 1 candidate (excluded from duplicates).
+        let cloned_pair = vec![make(1, "/data/a.bin"), make(2, "/data/b.bin")];
+        let kept_pair = filter_shared_extent_candidates(cloned_pair, |a, b| {
+            matches!(
+                (a.to_str(), b.to_str()),
+                (Some("/data/a.bin"), Some("/data/b.bin"))
+            )
+        });
+        assert_eq!(kept_pair.len(), 1);
+        assert_eq!(kept_pair[0].path, "/data/a.bin");
+
+        // Group where {a, b} share extents while c is an independent copy keeps [a, c].
+        let mixed = vec![
+            make(1, "/data/a.bin"),
+            make(2, "/data/b.bin"),
+            make(3, "/data/c.bin"),
+        ];
+        let kept_mixed = filter_shared_extent_candidates(mixed, |a, b| {
+            matches!(
+                (a.to_str(), b.to_str()),
+                (Some("/data/a.bin"), Some("/data/b.bin"))
+            )
+        });
+        let kept_paths: Vec<&str> = kept_mixed.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(kept_paths, vec!["/data/a.bin", "/data/c.bin"]);
     }
 }

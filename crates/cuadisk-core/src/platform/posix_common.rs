@@ -1192,6 +1192,10 @@ fn is_protected_delete_target_with_base(
         || is_protected_posix_root(&abs_norm)
 }
 
+pub(crate) fn is_protected_delete_target(trimmed: &str, normalized: &str) -> bool {
+    is_protected_delete_target_with_base(trimmed, normalized, None)
+}
+
 pub fn delete_permanent_posix(
     paths: &[String],
     cancel: &ScanCancelToken,
@@ -1218,7 +1222,7 @@ pub fn delete_permanent_posix(
             continue;
         }
         let normalized = normalize_display_target(trimmed);
-        if is_protected_delete_target_with_base(trimmed, &normalized, None) {
+        if is_protected_delete_target(trimmed, &normalized) {
             report.errors.push((
                 raw.clone(),
                 "refusing to delete protected or root path".into(),

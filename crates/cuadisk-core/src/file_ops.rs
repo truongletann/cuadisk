@@ -56,7 +56,11 @@ pub fn delete_paths(
             DeleteMode::RecycleBin => win::delete_recycle_bin(paths, cancel, &on_progress),
         }
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::delete_paths(paths, mode, cancel, on_progress)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         match mode {
             DeleteMode::Permanent => {
@@ -92,11 +96,15 @@ pub fn open_in_explorer(path: &str) -> CoreResult<()> {
     {
         win::open_in_explorer(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::open_in_explorer(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         Err(CoreError::Other(
-            "open_in_explorer is only supported on Windows".into(),
+            "open_in_explorer is only supported on Windows and macOS".into(),
         ))
     }
 }
@@ -106,11 +114,15 @@ pub fn open_terminal_at(path: &str) -> CoreResult<()> {
     {
         win::open_terminal_at(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::open_terminal_at(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         Err(CoreError::Other(
-            "open_terminal_at is only supported on Windows".into(),
+            "open_terminal_at is only supported on Windows and macOS".into(),
         ))
     }
 }
@@ -120,11 +132,15 @@ pub fn show_properties_dialog(path: &str) -> CoreResult<()> {
     {
         win::show_properties_dialog(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::show_properties_dialog(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         Err(CoreError::Other(
-            "show_properties_dialog is only supported on Windows".into(),
+            "show_properties_dialog is only supported on Windows and macOS".into(),
         ))
     }
 }
