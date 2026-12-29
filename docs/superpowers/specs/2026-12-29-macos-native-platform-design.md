@@ -1,7 +1,7 @@
 # cuadisk Cross-Platform Refactor & Native macOS Architecture Design
 
 - **Date:** 2026-12-29
-- **Status:** Draft (pending user approval)
+- **Status:** Approved
 - **Scope:** Refactor `cuadisk` into a clean cross-platform architecture (Windows + macOS) inside the existing monorepo, making macOS/APFS a first-class native citizen without forcing Win32/NTFS assumptions onto macOS or regressing Windows.
 
 ---
