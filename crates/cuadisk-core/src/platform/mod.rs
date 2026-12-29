@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod macos;
 pub mod path;
 #[cfg(unix)]
 pub mod posix_common;

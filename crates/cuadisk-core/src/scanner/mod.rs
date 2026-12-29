@@ -162,7 +162,7 @@ pub fn scan_targets(
     }
     #[cfg(target_os = "macos")]
     {
-        crate::platform::posix_common::walk_posix_targets(opts, cancel, on_progress)
+        crate::platform::macos::scanner::scan_macos_targets(opts, cancel, on_progress)
     }
     #[cfg(not(any(windows, unix)))]
     {

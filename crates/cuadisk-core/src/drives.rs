@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CoreResult;
 
+#[cfg(not(target_os = "macos"))]
 const DEFAULT_CLUSTER_SIZE: u32 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +17,8 @@ pub struct DriveInfo {
     pub free_bytes: u64,
     pub cluster_size: u32,
     pub mft_eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_pool_id: Option<String>,
 }
 
 #[cfg(windows)]
@@ -93,16 +96,22 @@ pub fn list_drives() -> CoreResult<Vec<DriveInfo>> {
             free_bytes,
             cluster_size,
             mft_eligible,
+            storage_pool_id: None,
         });
     }
 
     Ok(drives)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn list_drives() -> CoreResult<Vec<DriveInfo>> {
+    crate::platform::macos::drives::list_macos_drives()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn list_drives() -> CoreResult<Vec<DriveInfo>> {
     Err(crate::CoreError::Other(
-        "drive enumeration is only supported on Windows".into(),
+        "drive enumeration is only supported on Windows and macOS".into(),
     ))
 }
 
@@ -118,7 +127,12 @@ pub(crate) fn query_cluster_size(path: &Path) -> u32 {
     query_cluster_size_wide(PCWSTR(root_w.as_ptr()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn query_cluster_size(path: &Path) -> u32 {
+    crate::platform::macos::drives::query_macos_cluster_size(path)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn query_cluster_size(_path: &Path) -> u32 {
     DEFAULT_CLUSTER_SIZE
 }
@@ -221,6 +235,7 @@ mod tests {
             free_bytes: 400,
             cluster_size: 4096,
             mft_eligible: true,
+            storage_pool_id: None,
         };
         let s = serde_json::to_string(&info).unwrap();
         assert!(s.contains("\"fsType\""));
@@ -228,6 +243,22 @@ mod tests {
         assert!(s.contains("\"freeBytes\""));
         assert!(s.contains("\"clusterSize\""));
         assert!(s.contains("\"mftEligible\""));
+        assert!(!s.contains("storagePoolId"));
+        assert_eq!(serde_json::from_str::<DriveInfo>(&s).unwrap(), info);
+
+        let apfs = DriveInfo {
+            root: "/".into(),
+            label: "Macintosh HD".into(),
+            fs_type: "APFS".into(),
+            total_bytes: 500_000,
+            free_bytes: 200_000,
+            cluster_size: 4096,
+            mft_eligible: false,
+            storage_pool_id: Some("disk3".into()),
+        };
+        let apfs_json = serde_json::to_string(&apfs).unwrap();
+        assert!(apfs_json.contains("\"storagePoolId\":\"disk3\""));
+        assert_eq!(serde_json::from_str::<DriveInfo>(&apfs_json).unwrap(), apfs);
     }
 
     #[cfg(windows)]
