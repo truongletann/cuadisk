@@ -217,7 +217,11 @@ fn partial_blake3(path: &Path, expected_size: u64, cancel: &ScanCancelToken) -> 
     Some(*hasher.finalize().as_bytes())
 }
 
-fn full_blake3(path: &Path, expected_size: Option<u64>, cancel: &ScanCancelToken) -> Option<[u8; 32]> {
+pub(crate) fn full_blake3(
+    path: &Path,
+    expected_size: Option<u64>,
+    cancel: &ScanCancelToken,
+) -> Option<[u8; 32]> {
     if cancel.is_cancelled() {
         return None;
     }
@@ -556,7 +560,21 @@ pub fn deduplicate_hardlink_detailed(
     {
         win32_dedup::deduplicate_hardlink_win32(master_path, duplicate_paths)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::platform::posix_common::deduplicate_posix_hardlink_detailed(
+            master_path,
+            duplicate_paths,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::posix_common::deduplicate_posix_hardlink_detailed(
+            master_path,
+            duplicate_paths,
+        )
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = master_path;
         let mut outcome = HardlinkBatchOutcome::default();

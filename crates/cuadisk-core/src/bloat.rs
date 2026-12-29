@@ -971,6 +971,7 @@ mod tests {
         assert_eq!(items[1].bytes, 5_000_000);
     }
 
+    #[cfg(windows)]
     #[test]
     fn reads_wsl_vhdx_and_recycle_bin_from_active_drive_store_without_disk_walk() {
         let missing_root = PathBuf::from(r"Z:\nonexistent_cuadisk_bloat_root_45678");

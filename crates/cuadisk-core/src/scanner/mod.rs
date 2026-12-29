@@ -147,14 +147,30 @@ pub fn scan_targets(
     cancel: &ScanCancelToken,
     on_progress: impl Fn(ScanProgress) + Send + Sync,
 ) -> CoreResult<ScanStore> {
-    scan_targets_with(
-        opts,
-        is_drive_mft_eligible,
-        |letter| mft_reader::scan_ntfs_mft(letter, &opts.exclude_patterns, cancel, &on_progress),
-        || win32_walker::walk_targets(opts, cancel, &on_progress),
-    )
+    #[cfg(windows)]
+    {
+        scan_targets_with(
+            opts,
+            is_drive_mft_eligible,
+            |letter| mft_reader::scan_ntfs_mft(letter, &opts.exclude_patterns, cancel, &on_progress),
+            || win32_walker::walk_targets(opts, cancel, &on_progress),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::platform::posix_common::walk_posix_targets(opts, cancel, on_progress)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::posix_common::walk_posix_targets(opts, cancel, on_progress)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        win32_walker::walk_targets(opts, cancel, on_progress)
+    }
 }
 
+#[cfg(any(windows, test))]
 fn single_local_drive_root(targets: &[String]) -> Option<char> {
     if targets.len() != 1 {
         return None;
@@ -168,6 +184,7 @@ fn single_local_drive_root(targets: &[String]) -> Option<char> {
     }
 }
 
+#[cfg(windows)]
 fn is_drive_mft_eligible(letter: char) -> bool {
     let target = format!("{letter}:\\");
     crate::drives::list_drives()
@@ -179,6 +196,7 @@ fn is_drive_mft_eligible(letter: char) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(windows, test))]
 fn scan_targets_with<FMft, FWin32>(
     opts: &ScanOptions,
     is_mft_eligible: impl Fn(char) -> bool,

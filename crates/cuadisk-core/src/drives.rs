@@ -187,6 +187,7 @@ fn wide_buf_to_string(buf: &[u16]) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn list_drives_returns_at_least_one_valid_drive() {
         let drives = list_drives().expect("list_drives should succeed on Windows");

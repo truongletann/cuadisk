@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod path;
+#[cfg(unix)]
+pub mod posix_common;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

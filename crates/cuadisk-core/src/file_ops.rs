@@ -56,7 +56,25 @@ pub fn delete_paths(
             DeleteMode::RecycleBin => win::delete_recycle_bin(paths, cancel, &on_progress),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        match mode {
+            DeleteMode::Permanent => {
+                crate::platform::posix_common::delete_permanent_posix(paths, cancel, &on_progress)
+            }
+            DeleteMode::RecycleBin => {
+                let mut report = BatchOpReport::default();
+                for path in paths {
+                    report.errors.push((
+                        path.clone(),
+                        "move to Trash is not supported on this platform".into(),
+                    ));
+                }
+                report
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (mode, cancel, on_progress);
         let mut report = BatchOpReport::default();
@@ -215,7 +233,18 @@ fn clear_readonly_if_present(ext_path: &Path) {
 }
 
 fn normalized_raw_components(path: &Path) -> Vec<String> {
-    let stripped = strip_extended_prefix(&path.to_string_lossy()).replace('/', "\\");
+    let raw = path.to_string_lossy();
+    if crate::platform::path::PathStyle::detect(&raw) == crate::platform::path::PathStyle::Posix {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        return abs
+            .components()
+            .filter_map(|c| match c {
+                Component::CurDir => None,
+                _ => Some(c.as_os_str().to_string_lossy().into_owned()),
+            })
+            .collect();
+    }
+    let stripped = strip_extended_prefix(&raw).replace('/', "\\");
     let abs = std::path::absolute(Path::new(&stripped)).unwrap_or_else(|_| PathBuf::from(&stripped));
     let abs_stripped = strip_extended_prefix(&abs.to_string_lossy()).replace('/', "\\");
     Path::new(&abs_stripped)
@@ -2287,6 +2316,7 @@ mod tests {
     use super::*;
     use crate::scanner::to_extended_path;
 
+    #[cfg(windows)]
     fn create_test_junction(link: &Path, target: &Path) {
         let output = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -2321,6 +2351,7 @@ mod tests {
         assert!(json.contains("\"succeeded\":2"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn permanent_delete_removes_junction_only_without_touching_target_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2347,6 +2378,7 @@ mod tests {
         assert_eq!(std::fs::read(&secret).unwrap(), b"must survive");
     }
 
+    #[cfg(windows)]
     #[test]
     fn permanent_delete_top_level_junction_preserves_target() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2522,6 +2554,7 @@ mod tests {
         assert_eq!(report.errors.len(), 2);
     }
 
+    #[cfg(windows)]
     #[test]
     fn shell_helpers_reject_empty_and_missing_paths() {
         assert!(matches!(
@@ -2822,6 +2855,7 @@ mod tests {
         assert_eq!(entry1, "báo cáo (1).txt");
     }
 
+    #[cfg(windows)]
     #[test]
     fn bulk_transfer_and_zip_do_not_follow_junction_targets() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2870,6 +2904,58 @@ mod tests {
             "src_wrapper/normal.txt"
         );
         // Junction target remains completely untouched!
+        assert_eq!(std::fs::read(&secret_file).unwrap(), b"do not copy or delete");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bulk_transfer_and_zip_do_not_follow_symlink_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret_dir = tmp.path().join("secret_target");
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        let secret_file = secret_dir.join("keep.txt");
+        std::fs::write(&secret_file, b"do not copy or delete").unwrap();
+
+        let src_wrapper = tmp.path().join("src_wrapper");
+        std::fs::create_dir_all(&src_wrapper).unwrap();
+        std::fs::write(src_wrapper.join("normal.txt"), b"normal").unwrap();
+        std::os::unix::fs::symlink(&secret_dir, src_wrapper.join("dir_link")).unwrap();
+
+        let copy_dest = tmp.path().join("copy_dest");
+        let copy_report = bulk_transfer(
+            &[src_wrapper.to_string_lossy().into_owned()],
+            &copy_dest.to_string_lossy(),
+            false,
+            &StructureMode::Flatten,
+            ConflictPolicy::AutoRename,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(copy_report.errors.is_empty(), "{:?}", copy_report.errors);
+        assert_eq!(
+            std::fs::read(copy_dest.join("src_wrapper").join("normal.txt")).unwrap(),
+            b"normal"
+        );
+        assert!(!copy_dest.join("src_wrapper").join("dir_link").exists());
+        assert_eq!(std::fs::read(&secret_file).unwrap(), b"do not copy or delete");
+
+        let zip_path = tmp.path().join("safe.zip");
+        let zip_report = bulk_zip(
+            &[src_wrapper.to_string_lossy().into_owned()],
+            &zip_path.to_string_lossy(),
+            &StructureMode::PreserveRelative(tmp.path().to_string_lossy().into_owned()),
+            true,
+            &ScanCancelToken::new(),
+            |_, _, _| {},
+        );
+        assert!(zip_report.errors.is_empty(), "{:?}", zip_report.errors);
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(
+            archive.by_index(0).unwrap().name().unwrap().as_ref(),
+            "src_wrapper/normal.txt"
+        );
+        // Symlink target remains completely untouched!
         assert_eq!(std::fs::read(&secret_file).unwrap(), b"do not copy or delete");
     }
 

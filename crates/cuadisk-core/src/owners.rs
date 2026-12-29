@@ -13,8 +13,8 @@ use crate::{CoreError, CoreResult};
 
 const OWNER_SAMPLE_LIMIT: usize = 1000;
 const PROGRESS_INTERVAL: usize = 64;
-const ACCESS_DENIED_OWNER: &str = "(Access Denied)";
-const UNKNOWN_OWNER: &str = "(Unknown)";
+pub(crate) const ACCESS_DENIED_OWNER: &str = "(Access Denied)";
+pub(crate) const UNKNOWN_OWNER: &str = "(Unknown)";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +43,10 @@ pub struct OwnerCandidate {
 }
 
 pub struct SidOwnerCache {
+    #[cfg(not(unix))]
     cache: RwLock<HashMap<Vec<u8>, String>>,
+    #[cfg(unix)]
+    uid_cache: RwLock<HashMap<u32, String>>,
     lookup_count: AtomicUsize,
 }
 
@@ -56,7 +59,10 @@ impl Default for SidOwnerCache {
 impl SidOwnerCache {
     pub fn new() -> Self {
         Self {
+            #[cfg(not(unix))]
             cache: RwLock::new(HashMap::new()),
+            #[cfg(unix)]
+            uid_cache: RwLock::new(HashMap::new()),
             lookup_count: AtomicUsize::new(0),
         }
     }
@@ -66,10 +72,20 @@ impl SidOwnerCache {
     }
 
     pub fn cache_len(&self) -> usize {
-        self.cache
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        #[cfg(not(unix))]
+        {
+            self.cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+        }
+        #[cfg(unix)]
+        {
+            self.uid_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+        }
     }
 
     pub fn resolve_path(&self, path: &Path) -> String {
@@ -77,7 +93,15 @@ impl SidOwnerCache {
         {
             self.resolve_path_windows(path)
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            crate::platform::posix_common::resolve_uid_owner(
+                path,
+                &self.uid_cache,
+                &self.lookup_count,
+            )
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = path;
             UNKNOWN_OWNER.to_owned()
