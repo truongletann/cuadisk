@@ -176,6 +176,16 @@ pub fn is_allowed_macos_dev(entry_dev: u64, root_dev: u64, data_dev: Option<u64>
     entry_dev == root_dev || data_dev.is_some_and(|d| entry_dev == d)
 }
 
+/// Decide whether a discovered macOS directory should be opened and enumerated.
+///
+/// Evicted Apple FileProvider directories (iCloud Drive, OneDrive, Dropbox) carry
+/// `SF_DATALESS` (`NodeFlags::CLOUD_OFFLINE`). We still record the directory node
+/// itself, but must not open or enumerate it so scanning never triggers cloud hydration.
+#[inline]
+pub fn should_recurse_macos_dir(flags: NodeFlags) -> bool {
+    flags.contains(NodeFlags::DIR) && !flags.contains(NodeFlags::CLOUD_OFFLINE)
+}
+
 #[inline]
 fn read_u32_ne(buf: &[u8], cursor: &mut usize) -> Option<u32> {
     let end = cursor.checked_add(4)?;
@@ -523,8 +533,8 @@ fn validate_macos_target(raw: &str) -> CoreResult<TargetInfo> {
         )));
     }
     let root_dev = meta.dev();
-    let lower = display.to_ascii_lowercase();
-    let data_dev = if lower == "/" || lower == "/system" {
+    let ssv_root_dev = std::fs::metadata("/").ok().map(|m| m.dev());
+    let data_dev = if ssv_root_dev == Some(root_dev) {
         std::fs::metadata("/System/Volumes/Data")
             .ok()
             .map(|m| m.dev())
@@ -893,7 +903,11 @@ fn read_dir_with_getattrlistbulk(
 
                 let (next_display, next_path) = if is_dir {
                     local_folders += 1;
-                    (Some(child_display), Some(fs_dir.join(&name)))
+                    if should_recurse_macos_dir(flags) {
+                        (Some(child_display), Some(fs_dir.join(&name)))
+                    } else {
+                        (None, None)
+                    }
                 } else {
                     local_files += 1;
                     local_bytes = local_bytes.saturating_add(logical_size);
@@ -1059,10 +1073,10 @@ fn walk_macos_dir_scoped<'scope>(
 
     if let Some(buckets) = root_buckets {
         let _ = ctx.top_buckets.set(buckets);
-    } else if let (Some(idx), Some(buckets)) = (bucket_idx, ctx.top_buckets.get()) {
-        if local_bytes > 0 {
-            buckets[idx].bytes.fetch_add(local_bytes, Ordering::Relaxed);
-        }
+    } else if let (Some(idx), Some(buckets)) = (bucket_idx, ctx.top_buckets.get())
+        && local_bytes > 0
+    {
+        buckets[idx].bytes.fetch_add(local_bytes, Ordering::Relaxed);
     }
 
     ctx.files_scanned.fetch_add(local_files, Ordering::Relaxed);
@@ -1232,6 +1246,18 @@ mod tests {
         assert!(should_skip_macos_scan_path("/", "/System/Volumes/Preboot"));
         assert!(should_skip_macos_scan_path("/", "/System/Volumes/Update"));
         assert!(should_skip_macos_scan_path("/", "/System/Volumes/Recovery"));
+        assert!(should_skip_macos_scan_path(
+            "/System",
+            "/System/Volumes/Data"
+        ));
+        assert!(should_skip_macos_scan_path(
+            "/System/Volumes",
+            "/System/Volumes/Data"
+        ));
+        assert!(should_skip_macos_scan_path(
+            "/System/Volumes",
+            "/System/Volumes/VM"
+        ));
         assert!(should_skip_macos_scan_path("/", "/Volumes"));
         assert!(should_skip_macos_scan_path("/", "/dev"));
         assert!(should_skip_macos_scan_path("/", "/net"));
@@ -1281,6 +1307,23 @@ mod tests {
             .contains(NodeFlags::READONLY));
         assert!(map_darwin_bsd_flags(SF_IMMUTABLE, "sys.txt", 10, 4096)
             .contains(NodeFlags::READONLY));
+    }
+
+    #[test]
+    fn macos_dataless_directory_is_recorded_without_recursing() {
+        let dataless_dir = map_darwin_bsd_flags(SF_DATALESS, "iCloudFolder", 0, 0) | NodeFlags::DIR;
+        assert!(dataless_dir.contains(NodeFlags::DIR));
+        assert!(dataless_dir.contains(NodeFlags::CLOUD_OFFLINE));
+        assert!(!should_recurse_macos_dir(dataless_dir));
+
+        let regular_dir = map_darwin_bsd_flags(0, "Projects", 0, 0) | NodeFlags::DIR;
+        assert!(should_recurse_macos_dir(regular_dir));
+
+        let hidden_dir = map_darwin_bsd_flags(UF_HIDDEN, ".git", 0, 0) | NodeFlags::DIR;
+        assert!(should_recurse_macos_dir(hidden_dir));
+
+        let regular_file = map_darwin_bsd_flags(0, "notes.txt", 128, 4096);
+        assert!(!should_recurse_macos_dir(regular_file));
     }
 
     #[test]
