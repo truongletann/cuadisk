@@ -8,6 +8,7 @@ pub mod export;
 pub mod file_ops;
 pub mod filter;
 pub mod owners;
+pub mod platform;
 pub mod query;
 pub mod scanner;
 pub mod settings;
@@ -38,6 +39,10 @@ pub use filter::{DateField, FilterOverlay, FilterSpec};
 pub use owners::{
     collect_owner_candidates, scan_owners, scan_owners_from_candidates, OwnerBucketDto,
     OwnerCandidate, OwnerProgress,
+};
+pub use platform::{
+    current_platform_capabilities, DedupStrategy, DiskAccessStatus, ElevationModel,
+    PlatformCapabilities, PlatformOs, TitlebarStyle,
 };
 pub use query::{
     classify_extension, classify_extension_with_overrides, compute_charts, compute_treemap,

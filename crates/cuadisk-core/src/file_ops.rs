@@ -115,31 +115,18 @@ const STREAM_BUF_LEN: usize = 64 * 1024;
 const BULK_PROGRESS_THROTTLE: Duration = Duration::from_millis(50);
 
 fn normalize_cmp_key(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let stripped = strip_extended_prefix(trimmed).replace('/', "\\");
-    let resolved = std::path::absolute(Path::new(&stripped))
-        .map(|p| strip_extended_prefix(&p.to_string_lossy()).replace('/', "\\"))
-        .unwrap_or(stripped);
-    let is_drive_root = resolved.len() == 3
-        && resolved.as_bytes()[0].is_ascii_alphabetic()
-        && resolved.as_bytes()[1] == b':'
-        && resolved.as_bytes()[2] == b'\\';
-    let out = if is_drive_root {
-        resolved
-    } else {
-        resolved.trim_end_matches('\\').to_owned()
-    };
-    out.to_lowercase()
+    crate::platform::path::normalize_cmp_key(raw)
 }
 
 fn is_same_or_descendant_key(src_key: &str, dest_key: &str) -> bool {
     if src_key == dest_key {
         return true;
     }
-    let prefix = if src_key.ends_with('\\') {
+    let sep = if src_key.starts_with('/') { '/' } else { '\\' };
+    let prefix = if src_key.ends_with(sep) {
         src_key.to_owned()
     } else {
-        format!("{src_key}\\")
+        format!("{src_key}{sep}")
     };
     dest_key.starts_with(&prefix)
 }
@@ -1421,38 +1408,7 @@ pub fn bulk_zip(
 }
 
 fn is_root_shape(path_str: &str) -> bool {
-    let slash_norm = path_str.replace('/', "\\");
-    let had_ext_prefix = slash_norm.starts_with(r"\\?\");
-    let stripped = strip_extended_prefix(path_str).replace('/', "\\");
-    let no_trail = stripped.trim_end_matches('\\');
-    if no_trail.is_empty() {
-        return true;
-    }
-    if had_ext_prefix {
-        if let Some(rest) = no_trail
-            .get(..7)
-            .filter(|p| p.eq_ignore_ascii_case("Volume{"))
-            .and_then(|_| no_trail.get(7..))
-        {
-            if rest.ends_with('}')
-                && rest.len() > 1
-                && !rest[..rest.len() - 1].contains(['\\', '}'])
-            {
-                return true;
-            }
-        }
-    }
-    let bytes = no_trail.as_bytes();
-    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return true;
-    }
-    if let Some(unc) = no_trail.strip_prefix("\\\\") {
-        let parts: Vec<&str> = unc.split('\\').filter(|s| !s.is_empty()).collect();
-        if parts.len() <= 2 {
-            return true;
-        }
-    }
-    false
+    crate::platform::path::is_root_shape(path_str)
 }
 
 fn is_drive_or_unc_root(raw: &str) -> bool {
@@ -1463,10 +1419,17 @@ fn is_drive_or_unc_root(raw: &str) -> bool {
     if is_root_shape(trimmed) {
         return true;
     }
-    let stripped = strip_extended_prefix(trimmed).replace('/', "\\");
-    if let Ok(abs) = std::path::absolute(Path::new(&stripped)) {
-        if is_root_shape(&abs.to_string_lossy()) {
-            return true;
+    let style = crate::platform::path::PathStyle::detect(trimmed);
+    if style == crate::platform::path::PathStyle::current() {
+        let candidate = if style == crate::platform::path::PathStyle::Windows {
+            strip_extended_prefix(trimmed).replace('/', "\\")
+        } else {
+            trimmed.to_owned()
+        };
+        if let Ok(abs) = std::path::absolute(Path::new(&candidate)) {
+            if is_root_shape(&abs.to_string_lossy()) {
+                return true;
+            }
         }
     }
     false

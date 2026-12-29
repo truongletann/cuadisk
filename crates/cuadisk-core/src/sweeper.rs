@@ -4,8 +4,10 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::scanner::{normalize_display_target, ScanCancelToken, ScanMode, ScanOptions};
-use crate::store::{NodeFlags, NodeId, ScanStore};
+use crate::platform::path::{normalize_display_target, split_norm_path, PathStyle};
+#[cfg(windows)]
+use crate::scanner::{ScanCancelToken, ScanOptions};
+use crate::store::{NodeFlags, NodeId, ScanMode, ScanStore};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -447,12 +449,25 @@ fn extract_project_name(store: &ScanStore, project_dir: NodeId, project_path: &s
             return name.to_string();
         }
     }
-    Path::new(project_path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| project_path.to_string())
+    let (style, is_unc, parts) = split_norm_path(project_path);
+    let is_root = match style {
+        PathStyle::Windows if is_unc => parts.len() <= 2,
+        PathStyle::Windows => {
+            parts.len() == 1
+                && parts[0].len() == 2
+                && parts[0].as_bytes()[0].is_ascii_alphabetic()
+                && parts[0].as_bytes()[1] == b':'
+        }
+        PathStyle::Posix => parts.is_empty(),
+    };
+    if !is_root {
+        if let Some(last) = parts.last() {
+            if !last.is_empty() {
+                return (*last).to_string();
+            }
+        }
+    }
+    project_path.to_string()
 }
 
 fn default_global_cache_specs() -> Vec<GlobalCacheSpec> {
@@ -547,9 +562,22 @@ fn walk_store_subpath(
     base_norm: &str,
     target_norm: &str,
 ) -> Option<NodeId> {
-    let (base_unc, base_parts) = split_norm_path(base_norm);
-    let (target_unc, target_parts) = split_norm_path(target_norm);
-    if base_unc != target_unc || base_parts.is_empty() || target_parts.len() < base_parts.len() {
+    if base_norm.is_empty() || target_norm.is_empty() {
+        return None;
+    }
+    let (base_style, base_unc, base_parts) = split_norm_path(base_norm);
+    let (target_style, target_unc, target_parts) = split_norm_path(target_norm);
+    if base_style != target_style || base_unc != target_unc {
+        return None;
+    }
+    match base_style {
+        PathStyle::Windows if base_parts.is_empty() => return None,
+        PathStyle::Posix if !base_norm.starts_with('/') || !target_norm.starts_with('/') => {
+            return None;
+        }
+        _ => {}
+    }
+    if target_parts.len() < base_parts.len() {
         return None;
     }
     for (a, b) in base_parts.iter().zip(target_parts.iter()) {
@@ -560,28 +588,29 @@ fn walk_store_subpath(
 
     let mut cur = base_id;
     for seg in &target_parts[base_parts.len()..] {
-        let mut next = None;
+        let mut exact_next = None;
+        let mut ci_next = None;
         for child in store.children_of(cur) {
             let node = store.node(child);
-            if node.is_dir() && eq_case_insensitive(store.name(child), seg) {
-                next = Some(child);
+            if !node.is_dir() {
+                continue;
+            }
+            let name = store.name(child);
+            if name == *seg {
+                exact_next = Some(child);
                 break;
             }
+            if ci_next.is_none() && eq_case_insensitive(name, seg) {
+                ci_next = Some(child);
+            }
         }
-        cur = next?;
+        cur = exact_next.or(ci_next)?;
     }
     if store.node(cur).is_dir() && !store.node(cur).is_tombstoned() {
         Some(cur)
     } else {
         None
     }
-}
-
-#[inline]
-fn split_norm_path(norm: &str) -> (bool, Vec<&str>) {
-    let is_unc = norm.starts_with(r"\\");
-    let parts = norm.split('\\').filter(|s| !s.is_empty()).collect();
-    (is_unc, parts)
 }
 
 #[inline]
@@ -1318,6 +1347,20 @@ mod tests {
 
         // Also test find_dir_node_by_path in Combined mode
         assert_eq!(find_dir_node_by_path(&store, r"d:\proja\NODE_MODULES"), Some(nm));
+    }
+
+    #[test]
+    fn find_dir_node_by_path_handles_posix_root_store() {
+        let mut store = ScanStore::new("/", ScanMode::Apfs);
+        let users = store.add_node(store.root_id(), "Users", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let alice = store.add_node(users, "alice", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let caches = store.add_node(alice, "Library", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let pip = store.add_node(caches, "pip", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        store.finalize_aggregation();
+
+        assert_eq!(find_dir_node_by_path(&store, "/"), Some(store.root_id()));
+        assert_eq!(find_dir_node_by_path(&store, "/Users/alice/Library/pip"), Some(pip));
+        assert_eq!(find_dir_node_by_path(&store, r"C:\Users\alice"), None);
     }
 
     #[test]
