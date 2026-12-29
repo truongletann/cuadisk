@@ -14,7 +14,7 @@ use crate::owners::{ACCESS_DENIED_OWNER, UNKNOWN_OWNER};
 use crate::platform::path::{
     is_protected_posix_root, is_root_shape, normalize_cmp_key, normalize_display_target,
 };
-use crate::scanner::win32_walker::{build_excludes, is_excluded};
+use crate::scanner::win32_walker::build_excludes;
 use crate::scanner::{ScanCancelToken, ScanMode, ScanOptions, ScanProgress, TopChildPreview};
 use crate::{CoreError, CoreResult, NodeFlags, NodeId, ScanStore};
 
@@ -1158,6 +1158,40 @@ fn delete_posix_dir_iterative(
     (false, root_failed)
 }
 
+fn is_protected_delete_target_with_base(
+    trimmed: &str,
+    normalized: &str,
+    base_dir: Option<&Path>,
+) -> bool {
+    if normalized.is_empty()
+        || is_root_shape(trimmed)
+        || is_protected_posix_root(trimmed)
+        || is_root_shape(normalized)
+        || is_protected_posix_root(normalized)
+    {
+        return true;
+    }
+
+    let abs_path = if Path::new(normalized).is_absolute() {
+        PathBuf::from(normalized)
+    } else if let Some(base) = base_dir {
+        base.join(normalized)
+    } else {
+        match std::path::absolute(Path::new(normalized)) {
+            Ok(p) => p,
+            Err(_) => return true,
+        }
+    };
+
+    let abs_str = abs_path.to_string_lossy();
+    let abs_norm = normalize_display_target(&abs_str);
+    abs_norm.is_empty()
+        || is_root_shape(&abs_str)
+        || is_protected_posix_root(&abs_str)
+        || is_root_shape(&abs_norm)
+        || is_protected_posix_root(&abs_norm)
+}
+
 pub fn delete_permanent_posix(
     paths: &[String],
     cancel: &ScanCancelToken,
@@ -1171,19 +1205,20 @@ pub fn delete_permanent_posix(
             break;
         }
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.contains('\0') {
+        if trimmed.is_empty() {
             report
                 .errors
                 .push((raw.clone(), "path must not be empty".into()));
             continue;
         }
+        if trimmed.contains('\0') {
+            report
+                .errors
+                .push((raw.clone(), "path must not contain NUL bytes".into()));
+            continue;
+        }
         let normalized = normalize_display_target(trimmed);
-        if normalized.is_empty()
-            || is_root_shape(trimmed)
-            || is_protected_posix_root(trimmed)
-            || is_root_shape(&normalized)
-            || is_protected_posix_root(&normalized)
-        {
+        if is_protected_delete_target_with_base(trimmed, &normalized, None) {
             report.errors.push((
                 raw.clone(),
                 "refusing to delete protected or root path".into(),
@@ -1599,5 +1634,40 @@ mod tests {
 
         let store = store.unwrap();
         assert_eq!(store.access_denied_count(), 1);
+    }
+
+    #[test]
+    fn posix_permanent_delete_blocks_relative_paths_to_protected_roots_and_nul_bytes() {
+        let check = |raw: &str, base: &str| {
+            let trimmed = raw.trim();
+            let norm = normalize_display_target(trimmed);
+            is_protected_delete_target_with_base(trimmed, &norm, Some(Path::new(base)))
+        };
+
+        assert!(check(".", "/"));
+        assert!(check("..", "/"));
+        assert!(check(".", "/System"));
+        assert!(check("..", "/System/Library"));
+        assert!(check("../Users", "/System"));
+        assert!(check("../System", "/Users"));
+        assert!(check(".", "/Volumes/MySSD"));
+        assert!(check("..", "/Volumes/MySSD/Projects"));
+        assert!(check("./", "/Users"));
+
+        assert!(!check("work/file.txt", "/Users/alice"));
+        assert!(!check("./Projects/demo", "/Volumes/MySSD"));
+
+        let nul_report = delete_permanent_posix(
+            &["/tmp/bad\0path".to_string()],
+            &ScanCancelToken::new(),
+            &|_, _, _| {},
+        );
+        assert_eq!(nul_report.succeeded, 0);
+        assert_eq!(nul_report.errors.len(), 1);
+        assert!(
+            nul_report.errors[0].1.contains("NUL"),
+            "expected NUL-byte error message, got: {}",
+            nul_report.errors[0].1
+        );
     }
 }
