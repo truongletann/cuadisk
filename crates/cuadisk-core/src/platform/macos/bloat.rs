@@ -20,28 +20,56 @@ pub struct MacosBloatRoots {
     pub vm_dir: PathBuf,
 }
 
+fn join_root(base: &Path, parts: &[&str]) -> PathBuf {
+    let raw = base.to_string_lossy();
+    if raw.starts_with('/') {
+        let base_norm = normalize_display_target(&raw);
+        let rel = parts.join("/");
+        if base_norm == "/" {
+            PathBuf::from(format!("/{rel}"))
+        } else {
+            PathBuf::from(format!("{base_norm}/{rel}"))
+        }
+    } else {
+        let mut path = base.to_path_buf();
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+}
+
 impl MacosBloatRoots {
     pub fn for_home(home: &Path) -> Self {
-        let library = home.join("Library");
-        let developer = library.join("Developer");
-        let caches = library.join("Caches");
         Self {
-            xcode_derived_data: Some(developer.join("Xcode").join("DerivedData")),
-            xcode_simulators: Some(developer.join("CoreSimulator").join("Devices")),
-            xcode_device_support: Some(developer.join("Xcode").join("iOS DeviceSupport")),
-            docker_raw: Some(
-                library
-                    .join("Containers")
-                    .join("com.docker.docker")
-                    .join("Data")
-                    .join("vms")
-                    .join("0")
-                    .join("data")
-                    .join("Docker.raw"),
-            ),
-            homebrew_cache: Some(caches.join("Homebrew")),
-            user_caches: Some(caches),
-            user_trash: Some(home.join(".Trash")),
+            xcode_derived_data: Some(join_root(
+                home,
+                &["Library", "Developer", "Xcode", "DerivedData"],
+            )),
+            xcode_simulators: Some(join_root(
+                home,
+                &["Library", "Developer", "CoreSimulator", "Devices"],
+            )),
+            xcode_device_support: Some(join_root(
+                home,
+                &["Library", "Developer", "Xcode", "iOS DeviceSupport"],
+            )),
+            docker_raw: Some(join_root(
+                home,
+                &[
+                    "Library",
+                    "Containers",
+                    "com.docker.docker",
+                    "Data",
+                    "vms",
+                    "0",
+                    "data",
+                    "Docker.raw",
+                ],
+            )),
+            homebrew_cache: Some(join_root(home, &["Library", "Caches", "Homebrew"])),
+            user_caches: Some(join_root(home, &["Library", "Caches"])),
+            user_trash: Some(join_root(home, &[".Trash"])),
             vm_dir: PathBuf::from("/private/var/vm"),
         }
     }
@@ -110,7 +138,10 @@ pub fn snapshot_macos_bloat_from_store_with_roots(
         }
         if let Some(node_id) = find_node_by_path(store, &norm_display) {
             let node = store.node(node_id);
-            let bytes = if !node.is_dir() && node.flags.contains(NodeFlags::CLOUD_OFFLINE) {
+            let bytes = if node
+                .flags
+                .intersects(NodeFlags::SYMLINK | NodeFlags::CLOUD_OFFLINE)
+            {
                 0
             } else {
                 node.logical_size
@@ -122,22 +153,33 @@ pub fn snapshot_macos_bloat_from_store_with_roots(
     let vm_norm = normalize_display_target(&roots.vm_dir.to_string_lossy());
     if !vm_norm.is_empty()
         && let Some(vm_dir_id) = find_node_by_path(store, &vm_norm)
-        && store.node(vm_dir_id).is_dir()
     {
-        let mut total = 0u64;
-        for child in store.children_of(vm_dir_id) {
-            let node = store.node(child);
-            if node.is_tombstoned()
-                || node.is_dir()
-                || node.flags.intersects(NodeFlags::SYMLINK | NodeFlags::CLOUD_OFFLINE)
+        let vm_node = store.node(vm_dir_id);
+        if vm_node.is_dir() {
+            if vm_node
+                .flags
+                .intersects(NodeFlags::SYMLINK | NodeFlags::CLOUD_OFFLINE)
             {
-                continue;
-            }
-            if is_vm_swap_filename(store.name(child)) {
-                total = total.saturating_add(node.logical_size);
+                cache.vm_swap_bytes = Some(0);
+            } else {
+                let mut total = 0u64;
+                for child in store.children_of(vm_dir_id) {
+                    let node = store.node(child);
+                    if node.is_tombstoned()
+                        || node.is_dir()
+                        || node
+                            .flags
+                            .intersects(NodeFlags::SYMLINK | NodeFlags::CLOUD_OFFLINE)
+                    {
+                        continue;
+                    }
+                    if is_vm_swap_filename(store.name(child)) {
+                        total = total.saturating_add(node.logical_size);
+                    }
+                }
+                cache.vm_swap_bytes = Some(total);
             }
         }
-        cache.vm_swap_bytes = Some(total);
     }
 
     cache
@@ -323,6 +365,12 @@ fn is_vm_swap_filename(name: &str) -> bool {
 }
 
 fn measure_vm_swap_on_disk(vm_dir: &Path) -> u64 {
+    let Ok(root_meta) = std::fs::symlink_metadata(vm_dir) else {
+        return 0;
+    };
+    if !root_meta.is_dir() || root_meta.file_type().is_symlink() || is_dataless(&root_meta) {
+        return 0;
+    }
     let Ok(entries) = std::fs::read_dir(vm_dir) else {
         return 0;
     };
@@ -339,7 +387,7 @@ fn measure_vm_swap_on_disk(vm_dir: &Path) -> u64 {
 
 #[cfg(target_os = "macos")]
 fn query_tmutil_local_snapshot_count() -> usize {
-    let Ok(output) = std::process::Command::new("tmutil")
+    let Ok(output) = std::process::Command::new("/usr/bin/tmutil")
         .args(["listlocalsnapshots", "/"])
         .output()
     else {
@@ -484,14 +532,14 @@ fn eq_case_insensitive(a: &str, b: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 #[inline]
-fn is_dataless_file(meta: &std::fs::Metadata) -> bool {
+fn is_dataless(meta: &std::fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     (meta.st_flags() & crate::platform::macos::scanner::SF_DATALESS) != 0
 }
 
 #[cfg(not(target_os = "macos"))]
 #[inline]
-fn is_dataless_file(_meta: &std::fs::Metadata) -> bool {
+fn is_dataless(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -499,7 +547,7 @@ fn file_size_on_disk(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };
-    if meta.file_type().is_symlink() || meta.is_dir() || is_dataless_file(&meta) {
+    if meta.file_type().is_symlink() || meta.is_dir() || is_dataless(&meta) {
         return 0;
     }
     meta.len()
@@ -509,7 +557,7 @@ fn dir_size_on_disk(dir: &Path) -> u64 {
     let Ok(root_meta) = std::fs::symlink_metadata(dir) else {
         return 0;
     };
-    if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
+    if !root_meta.is_dir() || root_meta.file_type().is_symlink() || is_dataless(&root_meta) {
         return 0;
     }
 
@@ -524,12 +572,12 @@ fn dir_size_on_disk(dir: &Path) -> u64 {
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || is_dataless(&meta) {
                 continue;
             }
             if meta.is_dir() {
                 stack.push(path);
-            } else if !is_dataless_file(&meta) {
+            } else {
                 total = total.saturating_add(meta.len());
             }
         }
@@ -761,5 +809,148 @@ com.apple.TimeMachine.2026-12-29-090000.local
         assert_eq!(by_id["xcode_derived_data"].bytes, 5_555_000);
         assert_eq!(by_id["vm_swap"].bytes, 3_145_728);
         assert_eq!(by_id["vm_swap"].path, "/private/var/vm");
+    }
+
+    #[test]
+    fn macos_bloat_roots_for_home_preserves_posix_separators_without_backslashes() {
+        let roots = MacosBloatRoots::for_home(Path::new("/Users/alice"));
+        let derived = roots
+            .xcode_derived_data
+            .as_ref()
+            .unwrap()
+            .to_string_lossy();
+        assert!(!derived.contains('\\'), "unexpected backslash in {derived}");
+        assert_eq!(derived, "/Users/alice/Library/Developer/Xcode/DerivedData");
+
+        for (label, path) in [
+            ("xcode_simulators", roots.xcode_simulators.as_deref()),
+            ("xcode_device_support", roots.xcode_device_support.as_deref()),
+            ("docker_raw", roots.docker_raw.as_deref()),
+            ("homebrew_cache", roots.homebrew_cache.as_deref()),
+            ("user_caches", roots.user_caches.as_deref()),
+            ("user_trash", roots.user_trash.as_deref()),
+            ("vm_dir", Some(roots.vm_dir.as_path())),
+        ] {
+            let s = path.unwrap().to_string_lossy();
+            assert!(!s.contains('\\'), "unexpected backslash in {label}: {s}");
+            assert!(s.starts_with('/'), "expected POSIX path for {label}: {s}");
+        }
+    }
+
+    #[test]
+    fn store_snapshot_zeroes_cloud_offline_and_symlink_bloat_nodes() {
+        let mut store = ScanStore::new("/", ScanMode::Apfs);
+        let root = store.root_id();
+
+        let base = store.add_node(
+            root,
+            "nonexistent_cuadisk_macos_flags",
+            NodeFlags::DIR,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+        );
+        let alice = store.add_node(base, "alice", NodeFlags::DIR, 0, 0, 0, 0, 0, 2);
+        let library = store.add_node(alice, "Library", NodeFlags::DIR, 0, 0, 0, 0, 0, 3);
+
+        // Normal Xcode DerivedData -> kept
+        let dev = store.add_node(library, "Developer", NodeFlags::DIR, 0, 0, 0, 0, 0, 4);
+        let xcode = store.add_node(dev, "Xcode", NodeFlags::DIR, 0, 0, 0, 0, 0, 5);
+        let derived = store.add_node(xcode, "DerivedData", NodeFlags::DIR, 0, 0, 0, 0, 0, 6);
+        store.add_node(derived, "ok.o", NodeFlags::empty(), 4_096, 4_096, 0, 0, 0, 7);
+
+        // CLOUD_OFFLINE directory -> zeroed and omitted
+        let core_sim = store.add_node(dev, "CoreSimulator", NodeFlags::DIR, 0, 0, 0, 0, 0, 8);
+        let devices = store.add_node(
+            core_sim,
+            "Devices",
+            NodeFlags::DIR | NodeFlags::CLOUD_OFFLINE,
+            0,
+            0,
+            0,
+            0,
+            0,
+            9,
+        );
+        store.add_node(devices, "sim.dmg", NodeFlags::empty(), 999_999, 0, 0, 0, 0, 10);
+
+        // SYMLINK directory -> zeroed and omitted
+        let caches = store.add_node(library, "Caches", NodeFlags::DIR, 0, 0, 0, 0, 0, 11);
+        let homebrew = store.add_node(
+            caches,
+            "Homebrew",
+            NodeFlags::DIR | NodeFlags::SYMLINK,
+            0,
+            0,
+            0,
+            0,
+            0,
+            12,
+        );
+        store.add_node(homebrew, "bottle.tar", NodeFlags::empty(), 888_888, 0, 0, 0, 0, 13);
+
+        // CLOUD_OFFLINE file -> zeroed and omitted
+        let containers = store.add_node(library, "Containers", NodeFlags::DIR, 0, 0, 0, 0, 0, 14);
+        let com_docker = store.add_node(
+            containers,
+            "com.docker.docker",
+            NodeFlags::DIR,
+            0,
+            0,
+            0,
+            0,
+            0,
+            15,
+        );
+        let data_a = store.add_node(com_docker, "Data", NodeFlags::DIR, 0, 0, 0, 0, 0, 16);
+        let vms = store.add_node(data_a, "vms", NodeFlags::DIR, 0, 0, 0, 0, 0, 17);
+        let zero = store.add_node(vms, "0", NodeFlags::DIR, 0, 0, 0, 0, 0, 18);
+        let data_b = store.add_node(zero, "data", NodeFlags::DIR, 0, 0, 0, 0, 0, 19);
+        store.add_node(
+            data_b,
+            "Docker.raw",
+            NodeFlags::CLOUD_OFFLINE,
+            777_777,
+            0,
+            0,
+            0,
+            0,
+            20,
+        );
+
+        // SYMLINK vm_dir -> zeroed and omitted
+        let private = store.add_node(root, "private", NodeFlags::DIR, 0, 0, 0, 0, 0, 21);
+        let var = store.add_node(private, "var", NodeFlags::DIR, 0, 0, 0, 0, 0, 22);
+        let vm = store.add_node(
+            var,
+            "vm",
+            NodeFlags::DIR | NodeFlags::SYMLINK,
+            0,
+            0,
+            0,
+            0,
+            0,
+            23,
+        );
+        store.add_node(vm, "swapfile0", NodeFlags::empty(), 666_666, 0, 0, 0, 0, 24);
+
+        store.finalize_aggregation();
+
+        let mut roots =
+            MacosBloatRoots::for_home(Path::new("/nonexistent_cuadisk_macos_flags/alice"));
+        roots.vm_dir = PathBuf::from("/private/var/vm");
+
+        let items = inspect_macos_bloat_layout(&roots, Some(&store), 0);
+        let by_id: HashMap<&str, &BloatItemDto> =
+            items.iter().map(|i| (i.id.as_str(), i)).collect();
+
+        assert_eq!(by_id["xcode_derived_data"].bytes, 4_096);
+        assert!(!by_id.contains_key("xcode_simulators"));
+        assert!(!by_id.contains_key("homebrew_cache"));
+        assert!(!by_id.contains_key("docker_raw"));
+        assert!(!by_id.contains_key("vm_swap"));
     }
 }
