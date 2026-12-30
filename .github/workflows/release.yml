@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional GitHub release tag (e.g. v0.2.0); leave empty to build artifacts only"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          key: release-windows
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build & bundle Windows installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}
+          releaseName: "cuadisk ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}"
+          releaseBody: "Download the Windows installer or macOS `.dmg` (Apple Silicon or Intel) from the assets below."
+          releaseDraft: true
+          prerelease: false
+          args: "--config src-tauri/tauri.windows.conf.json"
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuadisk-windows-x86_64
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/cuadisk.exe
+          if-no-files-found: warn
+
+  build-macos:
+    name: Build macOS (${{ matrix.target }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add macOS Rust target (${{ matrix.target }})
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          key: release-macos-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build & bundle macOS DMG (${{ matrix.target }})
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}
+          releaseName: "cuadisk ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}"
+          releaseBody: "Download the Windows installer or macOS `.dmg` (Apple Silicon or Intel) from the assets below."
+          releaseDraft: true
+          prerelease: false
+          args: "--config src-tauri/tauri.macos.conf.json --target ${{ matrix.target }}"
+
+      - name: Upload macOS DMG artifact (${{ matrix.target }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuadisk-macos-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: warn
