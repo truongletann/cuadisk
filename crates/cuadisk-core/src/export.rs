@@ -439,9 +439,18 @@ fn render_wiztree_csv(store: &ScanStore, scope: NodeId) -> String {
     out.push_str(UTF8_BOM);
     out.push_str("File Name,Size,Allocated,Modified,Attributes,Files,Folders\r\n");
 
+    let posix_mode = matches!(
+        store.scan_mode(),
+        ScanMode::Apfs | ScanMode::Posix | ScanMode::Ssh
+    );
     for row in &rows {
         let wiz_path = if row.is_dir && !row.path.ends_with('\\') && !row.path.ends_with('/') {
-            format!("{}\\", row.path)
+            let sep = if row.path.starts_with('/') || posix_mode {
+                '/'
+            } else {
+                '\\'
+            };
+            format!("{}{sep}", row.path)
         } else {
             row.path.clone()
         };
@@ -967,7 +976,17 @@ fn parse_attributes(raw: &str, is_dir: bool) -> NodeFlags {
 }
 
 fn split_windows_path(raw: &str) -> (String, Vec<String>) {
-    let replaced = raw.replace('/', "\\");
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        let segs = trimmed
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        return ("/".to_owned(), segs);
+    }
+
+    let replaced = trimmed.replace('/', "\\");
     let trimmed_end = replaced.trim_end_matches('\\');
 
     if let Some(unc_rest) = trimmed_end.strip_prefix("\\\\") {
@@ -1004,6 +1023,12 @@ fn split_windows_path(raw: &str) -> (String, Vec<String>) {
 }
 
 fn join_anchor_and_segments(anchor: &str, segs: &[String]) -> String {
+    if anchor == "/" {
+        if segs.is_empty() {
+            return "/".to_owned();
+        }
+        return format!("/{}", segs.join("/"));
+    }
     if anchor.is_empty() {
         return segs.join("\\");
     }
@@ -1498,5 +1523,100 @@ mod tests {
             import_wiztree_csv(&unclosed_quote),
             Err(CoreError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn posix_wiztree_csv_export_and_import_preserves_leading_slash_and_separators() {
+        let tmp = tempfile::tempdir().unwrap();
+        let csv_path = tmp.path().join("posix.csv");
+
+        let mut store = ScanStore::new("/Users/alice", ScanMode::Apfs);
+        let root = store.root_id();
+        let docs = store.add_node(
+            root,
+            "Documents",
+            NodeFlags::DIR,
+            0,
+            0,
+            1_730_000_000,
+            0,
+            0,
+            1,
+        );
+        store.add_node(
+            docs,
+            "doc.pdf",
+            NodeFlags::empty(),
+            12_345,
+            16_384,
+            1_730_000_123,
+            0,
+            0,
+            2,
+        );
+        store.add_node(
+            root,
+            "notes.txt",
+            NodeFlags::empty(),
+            1_024,
+            4_096,
+            1_730_000_456,
+            0,
+            0,
+            3,
+        );
+        store.finalize_aggregation();
+
+        export_scan(&store, root, ExportFormat::WizTreeCsv, Some(&csv_path)).unwrap();
+        let raw = std::fs::read(&csv_path).unwrap();
+        let text = std::str::from_utf8(&raw[3..]).unwrap();
+        assert!(text.contains("/Users/alice/Documents/"), "exported CSV:\n{text}");
+        assert!(text.contains("/Users/alice/Documents/doc.pdf"), "exported CSV:\n{text}");
+        assert!(text.contains("/Users/alice/notes.txt"), "exported CSV:\n{text}");
+        assert!(!text.contains('\\'), "POSIX CSV must not contain backslashes:\n{text}");
+
+        let imported = import_wiztree_csv(&csv_path).unwrap();
+        assert_eq!(imported.scan_mode(), ScanMode::ImportedCsv);
+        assert_eq!(imported.root_path(), "/Users/alice");
+        assert_eq!(imported.node(imported.root_id()).logical_size, 13_369);
+        assert_eq!(imported.node(imported.root_id()).allocated_size, 20_480);
+        assert_eq!(imported.node(imported.root_id()).file_count, 2);
+
+        let all_paths: Vec<String> = (0..imported.len())
+            .map(|idx| imported.node_path(NodeId(idx as u32)))
+            .collect();
+        assert!(
+            all_paths.iter().any(|p| p == "/Users/alice/Documents/doc.pdf"),
+            "missing doc.pdf path in {all_paths:?}"
+        );
+        assert!(
+            all_paths.iter().any(|p| p == "/Users/alice/notes.txt"),
+            "missing notes.txt path in {all_paths:?}"
+        );
+        assert!(
+            all_paths.iter().all(|p| !p.contains('\\') && !p.starts_with("//")),
+            "unexpected path formatting in {all_paths:?}"
+        );
+
+        // Also verify root '/' round-trip (join_anchor_and_segments("/", []) == "/").
+        let root_csv = tmp.path().join("posix_root.csv");
+        let mut root_store = ScanStore::new("/", ScanMode::Posix);
+        let r = root_store.root_id();
+        let users = root_store.add_node(r, "Users", NodeFlags::DIR, 0, 0, 1_730_000_000, 0, 0, 1);
+        let alice = root_store.add_node(users, "alice", NodeFlags::DIR, 0, 0, 1_730_000_000, 0, 0, 2);
+        root_store.add_node(alice, "doc.pdf", NodeFlags::empty(), 4096, 4096, 1_730_000_000, 0, 0, 3);
+        root_store.finalize_aggregation();
+
+        export_scan(&root_store, r, ExportFormat::WizTreeCsv, Some(&root_csv)).unwrap();
+        let reimported_root = import_wiztree_csv(&root_csv).unwrap();
+        assert_eq!(reimported_root.root_path(), "/");
+        let root_paths: Vec<String> = (0..reimported_root.len())
+            .map(|idx| reimported_root.node_path(NodeId(idx as u32)))
+            .collect();
+        assert!(
+            root_paths.iter().any(|p| p == "/Users/alice/doc.pdf"),
+            "missing /Users/alice/doc.pdf in {root_paths:?}"
+        );
+        assert!(root_paths.iter().all(|p| !p.starts_with("//")));
     }
 }

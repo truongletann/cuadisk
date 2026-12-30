@@ -25,6 +25,10 @@ pub const APFS_REQUIRED_ERROR: &str = "APFS volume required for Copy-on-Write cl
 #[cfg(target_os = "macos")]
 const MAX_EXTENT_STEPS: usize = 65_536;
 
+/// Darwin `<sys/clonefile.h>` `CLONE_NOFOLLOW` flag (not exported by `libc 0.2.192`).
+#[cfg(target_os = "macos")]
+const CLONE_NOFOLLOW: u32 = 0x0001;
+
 #[cfg(target_os = "macos")]
 static APFS_TEMP_CLONE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -41,7 +45,8 @@ pub(crate) fn is_dataless_metadata(meta: &std::fs::Metadata) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn is_dataless_path(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| is_dataless_metadata(&m))
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.file_type().is_symlink() || is_dataless_metadata(&m))
 }
 
 /// Verify that `path` resides on an APFS volume via `libc::statfs`.
@@ -174,7 +179,7 @@ pub fn files_share_apfs_extents(a: &Path, b: &Path) -> bool {
             return false;
         };
 
-        if dev_off_a < 0 || dev_off_b < 0 || contig_a <= 0 || contig_b <= 0 {
+        if dev_off_a <= 0 || dev_off_b <= 0 || contig_a <= 0 || contig_b <= 0 {
             return false;
         }
         if dev_off_a != dev_off_b || contig_a != contig_b {
@@ -223,7 +228,7 @@ fn create_sibling_apfs_clone(master_path: &Path, dup_path: &Path) -> Result<Path
         let candidate = parent.join(format!(".cuadisk_clone_{pid}_{seq}.tmp"));
         let cand_cstr = CString::new(candidate.as_os_str().as_bytes())
             .map_err(|_| "temporary clone path contains interior NUL byte".to_owned())?;
-        let rc = unsafe { libc::clonefile(master_cstr.as_ptr(), cand_cstr.as_ptr(), 0) };
+        let rc = unsafe { libc::clonefile(master_cstr.as_ptr(), cand_cstr.as_ptr(), CLONE_NOFOLLOW) };
         if rc == 0 {
             return Ok(candidate);
         }

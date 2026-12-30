@@ -507,11 +507,18 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       return;
     }
     if (summaryStats.fullySelectedGroups.length > 0) {
-      const msg = t(useAppStore.getState().locale, "dup.hardlinkBlockedAllGroups", {
-        groups: formatGroupNames(summaryStats.fullySelectedGroups),
-      });
+      const store = useAppStore.getState();
+      const msg = t(
+        store.locale,
+        store.platform.dedupStrategy === "apfsClone"
+          ? "dup.apfsCloneBlockedAllGroups"
+          : "dup.hardlinkBlockedAllGroups",
+        {
+          groups: formatGroupNames(summaryStats.fullySelectedGroups),
+        },
+      );
       setStatusNotice(msg);
-      useAppStore.getState().setToastError(msg);
+      store.setToastError(msg);
       return;
     }
     if (summaryStats.hardlinkGroups.length === 0) {
@@ -544,10 +551,16 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       if (result.report.errors.length > 0) {
         const [firstPath, firstErr] = result.report.errors[0];
         store.setToastError(
-          t(store.locale, "dup.hardlinkPartialError", {
-            count: result.report.errors.length,
-            first: `${firstPath}: ${firstErr}`,
-          }),
+          t(
+            store.locale,
+            store.platform.dedupStrategy === "apfsClone"
+              ? "dup.apfsClonePartialError"
+              : "dup.hardlinkPartialError",
+            {
+              count: result.report.errors.length,
+              first: `${firstPath}: ${firstErr}`,
+            },
+          ),
         );
       }
       pruneRemovedNodes(result.dedupedNodeIds);
@@ -770,9 +783,15 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
             style={{ height: 22, fontSize: 11 }}
             title={
               summaryStats.fullySelectedGroups.length > 0
-                ? t(locale, "dup.hardlinkBlockedAllGroups", {
-                    groups: formatGroupNames(summaryStats.fullySelectedGroups),
-                  })
+                ? t(
+                    locale,
+                    isApfsClone
+                      ? "dup.apfsCloneBlockedAllGroups"
+                      : "dup.hardlinkBlockedAllGroups",
+                    {
+                      groups: formatGroupNames(summaryStats.fullySelectedGroups),
+                    },
+                  )
                 : isApfsClone
                   ? t(locale, "dup.actionApfsCloneTooltip")
                   : t(locale, "dup.actionHardlink")
@@ -870,9 +889,15 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
         >
           <AlertTriangle size={12} style={{ flexShrink: 0 }} />
           <span>
-            {t(locale, "dup.hardlinkBlockedAllGroups", {
-              groups: formatGroupNames(summaryStats.fullySelectedGroups),
-            })}
+            {t(
+              locale,
+              isApfsClone
+                ? "dup.apfsCloneBlockedAllGroups"
+                : "dup.hardlinkBlockedAllGroups",
+              {
+                groups: formatGroupNames(summaryStats.fullySelectedGroups),
+              },
+            )}
           </span>
         </div>
       )}

@@ -98,6 +98,7 @@ interface SearchQueryParams {
 
 export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
   const density = useAppStore((s) => s.density);
@@ -107,6 +108,10 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
   const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
   const isSshLocked = isSshTab && Boolean(tabMeta?.sshReadOnly ?? true);
   const isSnapshotTab = Boolean(tabMeta?.isSnapshot);
+  const trashLabel =
+    platform.trashName === "Trash"
+      ? t(locale, "ctx.moveToTrash")
+      : t(locale, "ctx.recycleBin");
 
   const globInputId = useId();
   const regexInputId = useId();
@@ -453,7 +458,7 @@ export function SearchTab({ tabId, scanId, scopeNodeId, rootId = 0 }: SearchTabP
               onClick={() => ops.requestRecycleBin(selectedRows)}
             >
               <Trash2 size={11} />
-              {t(locale, "ctx.recycleBin")}
+              {trashLabel}
             </button>
           )}
 

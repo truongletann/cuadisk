@@ -377,18 +377,25 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
         style={{ width: 540, maxWidth: "calc(100vw - 32px)" }}
       >
         <div
-          className="flex items-center justify-between gap-2 px-4 py-3"
+          className="flex items-start justify-between gap-2 px-4 py-3"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <div className="flex items-center gap-2">
-            <Server size={15} style={{ color: "var(--accent-text)" }} />
-            <h2 id={titleId} className="m-0 text-[13.5px] font-semibold">
-              {t(locale, "ssh.modalTitle")}
-            </h2>
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Server size={15} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+              <h2 id={titleId} className="m-0 text-[13.5px] font-semibold">
+                {t(locale, "ssh.modalTitle")}
+              </h2>
+            </div>
+            <p className="m-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {platform.os !== "windows"
+                ? t(locale, "ssh.modalSubtitlePosix")
+                : t(locale, "ssh.modalSubtitle")}
+            </p>
           </div>
           <button
             type="button"
-            className="fluent-tab-close"
+            className="fluent-tab-close shrink-0"
             aria-label={t(locale, "settings.close")}
             onClick={onClose}
           >

@@ -77,9 +77,11 @@ export function StagingCollector() {
     let locked = false;
     for (const item of stagedItems) {
       const tab = tabs.find((tb) => tb.scanId === item.scanId);
-      if (tab && (tab.mode === "ssh" || tab.isSsh)) {
+      const itemIsSsh =
+        item.isSsh ?? (tab ? tab.mode === "ssh" || tab.isSsh : false);
+      if (itemIsSsh) {
         ssh = true;
-        if (tab.sshReadOnly ?? true) {
+        if (tab ? (tab.sshReadOnly ?? true) : true) {
           locked = true;
         }
       }
@@ -265,11 +267,8 @@ export function StagingCollector() {
             const coveredBy = analysis.coveredByMap.get(norm);
             const isCloud = ((item.flags ?? 0) & NODE_FLAGS.CLOUD_OFFLINE) !== 0;
             const itemTab = tabs.find((tb) => tb.scanId === item.scanId);
-            const isItemSsh = Boolean(
-              itemTab
-                ? itemTab.mode === "ssh" || itemTab.isSsh
-                : activeTab && (activeTab.mode === "ssh" || activeTab.isSsh),
-            );
+            const isItemSsh =
+              item.isSsh ?? (itemTab ? itemTab.mode === "ssh" || itemTab.isSsh : true);
             const safety = assessPathSafety({
               name: item.name,
               path: item.path,

@@ -95,7 +95,9 @@ import { SettingsModal } from "./SettingsModal";
 import { SshConnectModal } from "./SshConnectModal";
 import { StagingCollector } from "./StagingCollector";
 import { Toolbar } from "./Toolbar";
+import { DevSweeperTab } from "./tabs/DevSweeperTab";
 import { DuplicatesTab } from "./tabs/DuplicatesTab";
+import { SearchTab } from "./tabs/SearchTab";
 import { WindowsBloatTab } from "./tabs/WindowsBloatTab";
 
 const MACOS_SUMMARY: ScanSummaryDto = {
@@ -464,5 +466,175 @@ describe("Task 8: macOS Native Platform UI/UX", () => {
 
     fireEvent.keyDown(window, { key: ",", metaKey: true });
     expect(await screen.findByRole("dialog", { name: /settings/i })).toBeInTheDocument();
+  });
+
+  it("dev_sweeper_and_search_tabs_use_macos_trash_and_finder_labels", async () => {
+    const store = useAppStore.getState();
+    const tabId = store.openScanTab({ scanId: MACOS_SUMMARY.scanId, targets: ["/"] });
+    store.completeScan(MACOS_SUMMARY);
+
+    vi.mocked(ipc.getDevSweeperItems).mockResolvedValue([
+      {
+        nodeId: 101,
+        projectName: "web-app",
+        projectPath: "/Users/alice/dev/web-app",
+        artifactPath: "/Users/alice/dev/web-app/node_modules",
+        kind: "node_modules",
+        logicalSize: 50_000_000,
+        allocatedSize: 50_000_000,
+        lastSourceActivitySecs: 1_730_000_000,
+        staleDays: 45,
+        isGlobalCache: false,
+      },
+      {
+        nodeId: null,
+        projectName: "Cargo",
+        projectPath: "/Users/alice/.cargo",
+        artifactPath: "/Users/alice/.cargo/registry/cache",
+        kind: "cache",
+        logicalSize: 20_000_000,
+        allocatedSize: 20_000_000,
+        lastSourceActivitySecs: 1_730_000_000,
+        staleDays: 10,
+        isGlobalCache: true,
+      },
+    ]);
+
+    const { unmount } = render(
+      <DevSweeperTab tabId={tabId} scanId={MACOS_SUMMARY.scanId} scopeNodeId={0} rootId={0} />,
+    );
+
+    expect(await screen.findByRole("button", { name: /Move to Trash/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Move to Recycle Bin/i })).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Reveal in Finder /Users/alice/dev/web-app/node_modules",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Reveal in Finder /Users/alice/.cargo/registry/cache",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open in Explorer/i })).toBeNull();
+    unmount();
+
+    render(<SearchTab tabId={tabId} scanId={MACOS_SUMMARY.scanId} scopeNodeId={0} rootId={0} />);
+    expect(await screen.findByRole("button", { name: /Move to Trash/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Move to Recycle Bin/i })).toBeNull();
+  });
+
+  it("ssh_modal_and_duplicates_apfs_clone_omit_windows_and_hardlink_copy_on_macos", async () => {
+    // 1. SshConnectModal renders POSIX subtitle without "Windows OpenSSH"
+    const { unmount: unmountSsh } = render(
+      <SshConnectModal open onClose={vi.fn()} onConnect={vi.fn()} />,
+    );
+    expect(
+      screen.getByText(/Agentless remote disk scan using OpenSSH & ~\/\.ssh\/config/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Windows OpenSSH/i)).toBeNull();
+    expect(t("vi", "ssh.modalSubtitlePosix")).not.toContain("Windows");
+    unmountSsh();
+
+    // 2. DuplicatesTab uses APFS clone terminology for blocked-all and partial error messages
+    const store = useAppStore.getState();
+    const tabId = store.openScanTab({ scanId: MACOS_SUMMARY.scanId, targets: ["/"] });
+    store.completeScan(MACOS_SUMMARY);
+
+    vi.mocked(ipc.startDuplicateScan).mockResolvedValue([
+      {
+        hashHex: "aabbccddeeff001122334455",
+        fileSize: 8192,
+        wastedBytes: 8192,
+        nodeIds: [11, 12],
+        paths: ["/Users/alice/a.bin", "/Users/alice/b.bin"],
+        modifiedSecs: [1_730_000_100, 1_730_000_200],
+      },
+    ]);
+    vi.mocked(ipc.dedupHardlink).mockResolvedValue({
+      report: {
+        succeeded: 0,
+        freedBytes: 0,
+        bytesProcessed: 0,
+        errors: [["/Users/alice/b.bin", "APFS volume required for Copy-on-Write clone"]],
+      },
+      dedupedNodeIds: [],
+      summary: MACOS_SUMMARY,
+    });
+
+    render(
+      <DuplicatesTab tabId={tabId} scanId={MACOS_SUMMARY.scanId} scopeNodeId={0} rootId={0} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Scan$/i }));
+    const boxA = await screen.findByLabelText("/Users/alice/a.bin");
+    const boxB = screen.getByLabelText("/Users/alice/b.bin");
+
+    // Select ALL copies -> blocked warning and toast must say APFS clone, never hardlink
+    fireEvent.click(boxA);
+    fireEvent.click(boxB);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/Cannot APFS clone/i);
+    expect(alert).not.toHaveTextContent(/hardlink/i);
+
+    fireEvent.click(screen.getByRole("button", { name: /APFS Clone \(Copy-on-Write\)/i }));
+    expect(useAppStore.getState().toastError).toMatch(/Cannot APFS clone/i);
+    expect(useAppStore.getState().toastError).not.toMatch(/hardlink/i);
+
+    // Uncheck master and trigger partial error -> toast must say APFS clone, never hardlink
+    fireEvent.click(boxA);
+    fireEvent.click(screen.getByRole("button", { name: /APFS Clone \(Copy-on-Write\)/i }));
+    await waitFor(() => {
+      expect(useAppStore.getState().toastError).toMatch(/failed to APFS clone/i);
+    });
+    expect(useAppStore.getState().toastError).not.toMatch(/hardlink/i);
+
+    // VI translations exist for all new APFS clone keys
+    for (const key of [
+      "dup.apfsClonePartialError",
+      "dup.apfsCloneBlockedAll",
+      "dup.apfsCloneBlockedAllGroups",
+    ]) {
+      expect(t("vi", key)).not.toBe(key);
+      expect(t("vi", key)).not.toBe(t("en", key));
+    }
+  });
+
+  it("staging_collector_hides_reveal_for_orphaned_ssh_item_when_local_tab_is_active", () => {
+    const store = useAppStore.getState();
+    // Local macOS tab is open and active
+    store.openScanTab({ scanId: "scan-mac-local", targets: ["/Users/alice"] });
+
+    // An orphaned staged item from a closed SSH tab (scanId not in store.tabs)
+    store.stageItems([
+      {
+        scanId: "scan-ssh-closed",
+        nodeId: 99,
+        name: "syslog",
+        path: "/var/log/syslog",
+        bytes: 4_194_304,
+        isDir: false,
+        isSsh: true,
+      },
+      {
+        scanId: "scan-unknown-closed",
+        nodeId: 100,
+        name: "orphaned.log",
+        path: "/var/log/orphaned.log",
+        bytes: 1_048_576,
+        isDir: false,
+      },
+    ]);
+    store.setStagedExpanded(true);
+
+    render(<StagingCollector />);
+
+    // Neither orphaned SSH item nor unknown-tab item may expose local Reveal in Finder
+    expect(screen.queryByRole("button", { name: "Reveal in Finder" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open location" })).toBeNull();
+    // Local Move to Trash must also be hidden because staged items include an SSH item
+    expect(screen.queryByRole("button", { name: /Move to Trash/i })).toBeNull();
+    // Permanent delete must remain disabled (locked) for orphaned SSH item
+    expect(screen.getByRole("button", { name: /Delete Permanently/i })).toBeDisabled();
   });
 });

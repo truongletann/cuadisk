@@ -94,6 +94,7 @@ export interface StagedCleanupItem {
   isDir: boolean;
   flags?: number;
   extension?: string;
+  isSsh?: boolean;
 }
 
 export interface AppStoreState {
@@ -786,7 +787,12 @@ function createActions(): Omit<
             continue;
           }
           existingKeys.add(key);
-          next.push(item);
+          const ownerTab = prev.tabs.find((tb) => tb.scanId === item.scanId);
+          const resolvedIsSsh =
+            item.isSsh ?? (ownerTab ? ownerTab.mode === "ssh" || ownerTab.isSsh : undefined);
+          next.push(
+            resolvedIsSsh === undefined ? item : { ...item, isSsh: resolvedIsSsh },
+          );
           added += 1;
         }
         if (added === 0) {

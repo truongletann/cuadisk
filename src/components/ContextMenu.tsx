@@ -282,6 +282,7 @@ export function ContextMenu({
                 isDir: item.isDir,
                 flags: item.flags,
                 extension: item.extension,
+                isSsh: active.mode === "ssh" || active.isSsh,
               })),
             );
           }

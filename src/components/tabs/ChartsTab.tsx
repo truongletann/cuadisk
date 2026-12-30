@@ -633,7 +633,9 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null || slice.nodeId === rootId) return;
       const childPath = joinPath(scopePath, slice.label);
-      useAppStore.getState().stageItems([
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.scanId === scanId);
+      store.stageItems([
         {
           scanId,
           nodeId: slice.nodeId,
@@ -641,6 +643,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           path: childPath,
           bytes: slice.bytes,
           isDir: slice.isDir,
+          isSsh: tab ? tab.mode === "ssh" || tab.isSsh : undefined,
         },
       ]);
     },
@@ -650,7 +653,9 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const stageNodeToCollector = useCallback(
     (node: NodeRowDto) => {
       if (node.nodeId === rootId) return;
-      useAppStore.getState().stageItems([
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.scanId === scanId);
+      store.stageItems([
         {
           scanId,
           nodeId: node.nodeId,
@@ -660,6 +665,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           isDir: node.isDir,
           flags: node.flags,
           extension: node.extension,
+          isSsh: tab ? tab.mode === "ssh" || tab.isSsh : undefined,
         },
       ]);
     },

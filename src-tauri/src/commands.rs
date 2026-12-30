@@ -546,6 +546,26 @@ fn current_epoch_secs() -> i64 {
 
 fn normalize_path_key(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        let mut collapsed = String::with_capacity(trimmed.len());
+        let mut prev_slash = false;
+        for ch in trimmed.chars() {
+            if ch == '/' {
+                if !prev_slash {
+                    collapsed.push('/');
+                    prev_slash = true;
+                }
+            } else {
+                collapsed.push(ch);
+                prev_slash = false;
+            }
+        }
+        while collapsed.len() > 1 && collapsed.ends_with('/') {
+            collapsed.pop();
+        }
+        return collapsed.to_lowercase();
+    }
+
     let slashes = strip_extended_prefix(trimmed).replace('/', "\\");
     let is_drive_root = slashes.len() == 3
         && slashes.as_bytes()[0].is_ascii_alphabetic()
@@ -633,10 +653,14 @@ fn resolve_delete_plan(
 }
 
 fn has_failed_error_for_key(key: &str, failed_keys: &[String]) -> bool {
-    let prefix = if key.ends_with('\\') {
+    if key.is_empty() {
+        return false;
+    }
+    let sep = if key.starts_with('/') { '/' } else { '\\' };
+    let prefix = if key.ends_with(sep) {
         key.to_owned()
     } else {
-        format!("{key}\\")
+        format!("{key}{sep}")
     };
     failed_keys
         .iter()
@@ -3694,5 +3718,60 @@ mod tests {
         assert!(dup_tok.is_cancelled());
         assert!(owner_tok.is_cancelled());
         assert!(op_tok.is_cancelled());
+    }
+
+    #[test]
+    fn normalize_path_key_preserves_posix_paths_and_root() {
+        assert_eq!(normalize_path_key("/"), "/");
+        assert_eq!(normalize_path_key("///"), "/");
+        assert_eq!(normalize_path_key(" /Users//Alice/ "), "/users/alice");
+        assert_eq!(
+            normalize_path_key("/Users/Alice/Documents/Report.pdf"),
+            "/users/alice/documents/report.pdf"
+        );
+        // Existing Windows drive & UNC behavior remains intact.
+        assert_eq!(normalize_path_key(r"C:\"), r"c:\");
+        assert_eq!(normalize_path_key(r"\\?\C:\Users\Alice\"), r"c:\users\alice");
+        assert_eq!(
+            normalize_path_key(r"\\?\UNC\Server\Share\Folder\"),
+            r"\\server\share\folder"
+        );
+    }
+
+    #[test]
+    fn has_failed_error_for_key_matches_posix_descendants_without_false_positives() {
+        let failed = vec![
+            normalize_path_key("/Users/Alice/dir/file.txt"),
+            normalize_path_key("/Users/Alice/dir2/other.txt"),
+        ];
+
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/dir/file.txt"),
+            &failed
+        ));
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/dir/"),
+            &failed
+        ));
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/"),
+            &failed
+        ));
+        // Must not match sibling directory sharing prefix ("dir" vs "dir2" or "di").
+        assert!(!has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/di"),
+            &failed
+        ));
+        assert!(!has_failed_error_for_key(
+            &normalize_path_key("/Users/Bob"),
+            &failed
+        ));
+        // Empty key must never match anything.
+        assert!(!has_failed_error_for_key("", &failed));
+        // POSIX root must not match Windows failed keys.
+        let win_failed = vec![normalize_path_key(r"C:\Temp\locked.bin")];
+        assert!(!has_failed_error_for_key("/", &win_failed));
+        assert!(has_failed_error_for_key(r"c:\temp", &win_failed));
+        assert!(!has_failed_error_for_key(r"c:\tem", &win_failed));
     }
 }
