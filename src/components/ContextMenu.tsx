@@ -65,6 +65,7 @@ export function ContextMenu({
   onDeletePermanent,
 }: ContextMenuProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const activeTab = useAppStore((s) => s.tabs.find((tb) => tb.id === s.activeTabId));
   const isSshTab = Boolean(activeTab && (activeTab.mode === "ssh" || activeTab.isSsh));
   const isSshLocked = isSshTab && Boolean(activeTab?.sshReadOnly ?? true);
@@ -118,6 +119,16 @@ export function ContextMenu({
   const deletable = menu.targets.filter((item) => item.nodeId !== rootId);
   const deleteDisabled = deletable.length === 0 || isSnapshotTab;
   const permanentDisabled = deleteDisabled || isSshLocked;
+  const openManagerLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "ctx.revealFinder")
+      : t(locale, "ctx.openExplorer");
+  const propertiesLabel =
+    platform.os === "macos" ? t(locale, "ctx.getInfo") : t(locale, "ctx.properties");
+  const trashLabel =
+    platform.trashName === "Trash"
+      ? t(locale, "ctx.moveToTrash")
+      : t(locale, "ctx.recycleBin");
 
   return (
     <div
@@ -138,7 +149,7 @@ export function ContextMenu({
           }}
         >
           <FolderOpen size={13} />
-          <span>{t(locale, "ctx.openExplorer")}</span>
+          <span>{openManagerLabel}</span>
         </button>
       )}
 
@@ -179,7 +190,7 @@ export function ContextMenu({
           }}
         >
           <Info size={13} />
-          <span>{t(locale, "ctx.properties")}</span>
+          <span>{propertiesLabel}</span>
         </button>
       )}
 
@@ -271,6 +282,7 @@ export function ContextMenu({
                 isDir: item.isDir,
                 flags: item.flags,
                 extension: item.extension,
+                isSsh: active.mode === "ssh" || active.isSsh,
               })),
             );
           }
@@ -295,7 +307,7 @@ export function ContextMenu({
           }}
         >
           <Trash2 size={13} />
-          <span>{t(locale, "ctx.recycleBin")}</span>
+          <span>{trashLabel}</span>
           <span className="fluent-menu-shortcut">Del</span>
         </button>
       )}
@@ -342,6 +354,7 @@ export function ConfirmDeleteModal({
   onConfirm,
 }: ConfirmDeleteModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
   const titleId = useId();
@@ -394,7 +407,9 @@ export function ConfirmDeleteModal({
 
         <div className="flex flex-col gap-3 px-4 py-3">
           <p className="m-0 text-xs" style={{ color: "var(--text-secondary)" }}>
-            {t(locale, "delete.confirmBody")}
+            {platform.trashName === "Trash"
+              ? t(locale, "delete.confirmBodyMacos")
+              : t(locale, "delete.confirmBody")}
           </p>
 
           <div className="grid grid-cols-2 gap-2">
@@ -631,7 +646,8 @@ export function useNodeOperations({
   );
 
   const handleCopyPath = useCallback((targets: NodeRowDto[]) => {
-    const text = targets.map((item) => item.path).join("\r\n");
+    const sep = useAppStore.getState().platform.os === "windows" ? "\r\n" : "\n";
+    const text = targets.map((item) => item.path).join(sep);
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(text).catch((err) => {
         useAppStore.getState().setToastError(String(err));

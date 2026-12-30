@@ -5,29 +5,33 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cuadisk_core::{
-    bulk_transfer, bulk_zip, collect_duplicate_candidates, collect_owner_candidates,
-    compare_stores, compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
-    deduplicate_hardlink_detailed, delete_paths, delete_ssh_paths, export_scan,
-    find_duplicates_from_candidates, get_age_distribution as core_get_age_distribution,
+    bulk_transfer, bulk_zip, check_disk_access as core_check_disk_access,
+    collect_duplicate_candidates, collect_owner_candidates, compare_stores,
+    compute_charts as core_compute_charts, compute_treemap as core_compute_treemap,
+    current_platform_capabilities, deduplicate_hardlink_detailed, delete_paths, delete_ssh_paths,
+    export_scan, find_duplicates_from_candidates,
+    get_age_distribution as core_get_age_distribution,
     get_extensions_summary as core_get_extensions_summary, get_file_view as core_get_file_view,
     get_nodes_by_ids as core_get_nodes_by_ids, get_tree_children as core_get_tree_children,
-    import_wiztree_csv, inspect_bloat_from_cache, inspect_ssh_bloat, inspect_windows_bloat,
+    import_wiztree_csv, inspect_ssh_bloat, inspect_system_bloat, inspect_system_bloat_from_cache,
     is_explorer_context_menu_enabled, is_portable_mode, list_drives, list_ssh_config_hosts,
-    load_settings, load_snapshot, measure_off_store_global_caches, open_in_explorer,
+    load_settings, load_snapshot, measure_off_store_global_caches,
+    open_disk_access_settings as core_open_disk_access_settings, open_in_explorer,
     open_ssh_terminal, open_terminal_at, prepare_snapshot, resolve_settings_path, save_settings,
     scan_owners_from_candidates, scan_ssh_target, scan_targets, search_nodes_with_preset,
     set_explorer_context_menu as core_set_explorer_context_menu, show_properties_dialog,
-    smart_select, snapshot_bloat_from_store, snapshot_dev_sweeper_from_store,
+    smart_select, snapshot_dev_sweeper_from_store, snapshot_system_bloat_from_store,
     strip_extended_prefix, validate_ssh_config, write_prepared_snapshot, AgeBucketDto, AppSettings,
     BatchOpReport, BloatItemDto, ChartSliceDto, ConflictPolicy, CoreError, CoreResult, DateField,
-    DeleteMode, DevArtifactDto, DriveInfo, DuplicateGroup, ExportFormat, ExtensionBucketDto,
-    FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto, PageResult,
-    ScanCancelToken, ScanMode, ScanOptions, ScanProgress, ScanStore, SearchPreset, SizeMode,
-    SmartSelectRule, SnapshotMeta, SortColumn, SortDir, SshConfigHost, SshTargetConfig,
-    StructureMode, TopChildPreview, TreemapRectDto,
+    DeleteMode, DevArtifactDto, DiskAccessStatus, DriveInfo, DuplicateGroup, ExportFormat,
+    ExtensionBucketDto, FilterSpec, FolderDeltaDto, NodeFlags, NodeId, NodeRowDto, OwnerBucketDto,
+    PageResult, PlatformCapabilities, ScanCancelToken, ScanMode, ScanOptions, ScanProgress,
+    ScanStore, SearchPreset, SizeMode, SmartSelectRule, SnapshotMeta, SortColumn, SortDir,
+    SshConfigHost, SshTargetConfig, StructureMode, TopChildPreview, TreemapRectDto,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 
@@ -259,6 +263,21 @@ impl AppState {
             };
         let removed = write_unpoison(&self.scans).remove(scan_id).is_some();
         cancelled || dup_cancelled || owner_cancelled || removed
+    }
+
+    pub(crate) fn cancel_all_active(&self) {
+        for (_, token) in write_unpoison(&self.active_scans).drain() {
+            token.cancel();
+        }
+        for (_, token) in write_unpoison(&self.active_dup_scans).drain() {
+            token.cancel();
+        }
+        for (_, token) in write_unpoison(&self.active_owner_scans).drain() {
+            token.cancel();
+        }
+        for (_, token) in lock_unpoison(&self.active_ops).drain() {
+            token.cancel();
+        }
     }
 }
 
@@ -527,6 +546,26 @@ fn current_epoch_secs() -> i64 {
 
 fn normalize_path_key(raw: &str) -> String {
     let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        let mut collapsed = String::with_capacity(trimmed.len());
+        let mut prev_slash = false;
+        for ch in trimmed.chars() {
+            if ch == '/' {
+                if !prev_slash {
+                    collapsed.push('/');
+                    prev_slash = true;
+                }
+            } else {
+                collapsed.push(ch);
+                prev_slash = false;
+            }
+        }
+        while collapsed.len() > 1 && collapsed.ends_with('/') {
+            collapsed.pop();
+        }
+        return collapsed.to_lowercase();
+    }
+
     let slashes = strip_extended_prefix(trimmed).replace('/', "\\");
     let is_drive_root = slashes.len() == 3
         && slashes.as_bytes()[0].is_ascii_alphabetic()
@@ -614,10 +653,14 @@ fn resolve_delete_plan(
 }
 
 fn has_failed_error_for_key(key: &str, failed_keys: &[String]) -> bool {
-    let prefix = if key.ends_with('\\') {
+    if key.is_empty() {
+        return false;
+    }
+    let sep = if key.starts_with('/') { '/' } else { '\\' };
+    let prefix = if key.ends_with(sep) {
         key.to_owned()
     } else {
-        format!("{key}\\")
+        format!("{key}{sep}")
     };
     failed_keys
         .iter()
@@ -744,38 +787,11 @@ pub(crate) fn current_exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-#[cfg(windows)]
 pub(crate) fn is_process_elevated() -> bool {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    let mut token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut ret_len = 0u32;
-    let res = unsafe {
-        GetTokenInformation(
-            token,
-            TokenElevation,
-            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut ret_len,
-        )
-    };
-    let _ = unsafe { CloseHandle(token) };
-    res.is_ok() && elevation.TokenIsElevated != 0
+    core_check_disk_access().granted
 }
 
-#[cfg(not(windows))]
-pub(crate) fn is_process_elevated() -> bool {
-    false
-}
-
+#[cfg(any(windows, test))]
 fn quote_win_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_owned();
@@ -807,6 +823,7 @@ fn quote_win_arg(arg: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn format_windows_cmd_args(args: &[String]) -> String {
     args.iter()
         .map(|arg| quote_win_arg(arg))
@@ -863,228 +880,15 @@ fn launch_elevated_self() -> Result<(), String> {
     launch_elevated_self_with_args(&["--elevated-relaunch".to_owned()])
 }
 
-#[cfg(windows)]
-struct ComAptGuard(bool);
-
-#[cfg(windows)]
-impl Drop for ComAptGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { windows::Win32::System::Com::CoUninitialize() };
-        }
+fn file_path_to_string(selected: Option<FilePath>) -> Result<Option<String>, String> {
+    match selected {
+        None => Ok(None),
+        Some(FilePath::Path(path)) => Ok(Some(path.to_string_lossy().into_owned())),
+        Some(other) => other
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|e| format!("selected path is not a local filesystem path: {e}")),
     }
-}
-
-#[cfg(windows)]
-fn init_sta_com() -> Result<ComAptGuard, String> {
-    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    if hr != S_OK && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
-        return Err(format!("COM initialization failed (0x{:08x})", hr.0 as u32));
-    }
-    Ok(ComAptGuard(hr == S_OK || hr == S_FALSE))
-}
-
-#[cfg(windows)]
-fn shell_item_to_fs_path(
-    item: &windows::Win32::UI::Shell::IShellItem,
-) -> Result<String, String> {
-    use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
-
-    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
-        .map_err(|e| format!("failed to resolve selected path: {e}"))?;
-    let mut len = 0usize;
-    unsafe {
-        while *raw.0.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(raw.0, len);
-        let path = String::from_utf16_lossy(slice);
-        CoTaskMemFree(Some(raw.0.cast()));
-        Ok(path)
-    }
-}
-
-#[cfg(windows)]
-fn open_folder_dialog() -> Result<Option<String>, String> {
-    use windows::Win32::Foundation::ERROR_CANCELLED;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-    };
-
-    let _guard = init_sta_com()?;
-
-    let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("failed to create folder dialog: {e}"))?;
-    let opts = unsafe { dialog.GetOptions() }
-        .map_err(|e| format!("failed to read dialog options: {e}"))?;
-    unsafe { dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST) }
-        .map_err(|e| format!("failed to configure folder dialog: {e}"))?;
-
-    if let Err(err) = unsafe { dialog.Show(None) } {
-        if err.code() == ERROR_CANCELLED.to_hresult() {
-            return Ok(None);
-        }
-        return Err(format!("folder dialog failed: {err}"));
-    }
-
-    let item = unsafe { dialog.GetResult() }
-        .map_err(|e| format!("failed to read selected folder: {e}"))?;
-    shell_item_to_fs_path(&item).map(Some)
-}
-
-#[cfg(not(windows))]
-fn open_folder_dialog() -> Result<Option<String>, String> {
-    Err("native folder picker is only supported on Windows".into())
-}
-
-#[cfg(windows)]
-fn open_save_file_dialog(
-    default_name: &str,
-    filter_name: &str,
-    filter_ext: &str,
-) -> Result<Option<String>, String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_CANCELLED;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{
-        FileSaveDialog, IFileSaveDialog, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
-        FOS_PATHMUSTEXIST,
-    };
-
-    let _guard = init_sta_com()?;
-
-    let dialog: IFileSaveDialog =
-        unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("failed to create save dialog: {e}"))?;
-    let opts = unsafe { dialog.GetOptions() }
-        .map_err(|e| format!("failed to read save dialog options: {e}"))?;
-    unsafe {
-        dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT)
-    }
-    .map_err(|e| format!("failed to configure save dialog: {e}"))?;
-
-    let ext_clean = filter_ext.trim().trim_start_matches('*').trim_start_matches('.');
-    if !ext_clean.is_empty() {
-        let label = if filter_name.trim().is_empty() {
-            format!("{ext_clean} files")
-        } else {
-            filter_name.trim().to_owned()
-        };
-        let label_wide = to_wide_null(&label);
-        let spec_wide = to_wide_null(&format!("*.{ext_clean}"));
-        let ext_wide = to_wide_null(ext_clean);
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(label_wide.as_ptr()),
-            pszSpec: PCWSTR(spec_wide.as_ptr()),
-        }];
-        unsafe {
-            dialog
-                .SetFileTypes(&filters)
-                .map_err(|e| format!("failed to set save dialog file types: {e}"))?;
-            dialog
-                .SetFileTypeIndex(1)
-                .map_err(|e| format!("failed to select save dialog file type: {e}"))?;
-            dialog
-                .SetDefaultExtension(PCWSTR(ext_wide.as_ptr()))
-                .map_err(|e| format!("failed to set default extension: {e}"))?;
-        }
-    }
-
-    if !default_name.trim().is_empty() {
-        let name_wide = to_wide_null(default_name.trim());
-        unsafe {
-            dialog
-                .SetFileName(PCWSTR(name_wide.as_ptr()))
-                .map_err(|e| format!("failed to set default file name: {e}"))?;
-        }
-    }
-
-    if let Err(err) = unsafe { dialog.Show(None) } {
-        if err.code() == ERROR_CANCELLED.to_hresult() {
-            return Ok(None);
-        }
-        return Err(format!("save dialog failed: {err}"));
-    }
-
-    let item = unsafe { dialog.GetResult() }
-        .map_err(|e| format!("failed to read selected save path: {e}"))?;
-    shell_item_to_fs_path(&item).map(Some)
-}
-
-#[cfg(not(windows))]
-fn open_save_file_dialog(
-    _default_name: &str,
-    _filter_name: &str,
-    _filter_ext: &str,
-) -> Result<Option<String>, String> {
-    Err("native save picker is only supported on Windows".into())
-}
-
-#[cfg(windows)]
-fn open_file_dialog(filter_name: &str, filter_ext: &str) -> Result<Option<String>, String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_CANCELLED;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
-    };
-
-    let _guard = init_sta_com()?;
-
-    let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| format!("failed to create open dialog: {e}"))?;
-    let opts = unsafe { dialog.GetOptions() }
-        .map_err(|e| format!("failed to read open dialog options: {e}"))?;
-    unsafe { dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST) }
-        .map_err(|e| format!("failed to configure open dialog: {e}"))?;
-
-    let ext_clean = filter_ext.trim().trim_start_matches('*').trim_start_matches('.');
-    if !ext_clean.is_empty() {
-        let label = if filter_name.trim().is_empty() {
-            format!("{ext_clean} files")
-        } else {
-            filter_name.trim().to_owned()
-        };
-        let label_wide = to_wide_null(&label);
-        let spec_wide = to_wide_null(&format!("*.{ext_clean}"));
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(label_wide.as_ptr()),
-            pszSpec: PCWSTR(spec_wide.as_ptr()),
-        }];
-        unsafe {
-            dialog
-                .SetFileTypes(&filters)
-                .map_err(|e| format!("failed to set open dialog file types: {e}"))?;
-            dialog
-                .SetFileTypeIndex(1)
-                .map_err(|e| format!("failed to select open dialog file type: {e}"))?;
-        }
-    }
-
-    if let Err(err) = unsafe { dialog.Show(None) } {
-        if err.code() == ERROR_CANCELLED.to_hresult() {
-            return Ok(None);
-        }
-        return Err(format!("open file dialog failed: {err}"));
-    }
-
-    let item = unsafe { dialog.GetResult() }
-        .map_err(|e| format!("failed to read selected file: {e}"))?;
-    shell_item_to_fs_path(&item).map(Some)
-}
-
-#[cfg(not(windows))]
-fn open_file_dialog(_filter_name: &str, _filter_ext: &str) -> Result<Option<String>, String> {
-    Err("native open picker is only supported on Windows".into())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1159,8 +963,23 @@ pub fn set_explorer_context_menu(state: State<'_, AppState>, enabled: bool) -> C
 }
 
 #[tauri::command]
+pub fn get_platform_capabilities() -> PlatformCapabilities {
+    current_platform_capabilities()
+}
+
+#[tauri::command]
+pub fn check_disk_access() -> DiskAccessStatus {
+    core_check_disk_access()
+}
+
+#[tauri::command]
+pub fn open_disk_access_settings() -> CoreResult<()> {
+    core_open_disk_access_settings()
+}
+
+#[tauri::command]
 pub fn is_elevated() -> bool {
-    is_process_elevated()
+    core_check_disk_access().granted
 }
 
 #[tauri::command]
@@ -1174,20 +993,42 @@ pub fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn pick_folder() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(open_folder_dialog)
-        .await
-        .map_err(|e| format!("folder picker task failed: {e}"))?
+pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let selected = app.dialog().file().blocking_pick_folder();
+        file_path_to_string(selected)
+    })
+    .await
+    .map_err(|e| format!("folder picker task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn pick_save_file(
+    app: AppHandle,
     default_name: String,
     filter_name: String,
     filter_ext: String,
 ) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        open_save_file_dialog(&default_name, &filter_name, &filter_ext)
+        let mut dialog = app.dialog().file();
+        let ext_clean = filter_ext
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches('.');
+        if !ext_clean.is_empty() {
+            let label = if filter_name.trim().is_empty() {
+                format!("{ext_clean} files")
+            } else {
+                filter_name.trim().to_owned()
+            };
+            dialog = dialog.add_filter(label, &[ext_clean]);
+        }
+        let default_trimmed = default_name.trim();
+        if !default_trimmed.is_empty() {
+            dialog = dialog.set_file_name(default_trimmed);
+        }
+        let selected = dialog.blocking_save_file();
+        file_path_to_string(selected)
     })
     .await
     .map_err(|e| format!("save file picker task failed: {e}"))?
@@ -1195,12 +1036,29 @@ pub async fn pick_save_file(
 
 #[tauri::command]
 pub async fn pick_open_file(
+    app: AppHandle,
     filter_name: String,
     filter_ext: String,
 ) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || open_file_dialog(&filter_name, &filter_ext))
-        .await
-        .map_err(|e| format!("open file picker task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file();
+        let ext_clean = filter_ext
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches('.');
+        if !ext_clean.is_empty() {
+            let label = if filter_name.trim().is_empty() {
+                format!("{ext_clean} files")
+            } else {
+                filter_name.trim().to_owned()
+            };
+            dialog = dialog.add_filter(label, &[ext_clean]);
+        }
+        let selected = dialog.blocking_pick_file();
+        file_path_to_string(selected)
+    })
+    .await
+    .map_err(|e| format!("open file picker task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2924,41 +2782,66 @@ pub fn show_properties(path: String) -> CoreResult<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AllowedWindowsTool {
+enum AllowedSystemTool {
     Cleanmgr,
     StorageSense,
     SysdmCpl,
+    MacosStorageSettings,
+    MacosFdaSettings,
 }
 
-impl AllowedWindowsTool {
-    fn shell_target(self) -> &'static str {
+impl AllowedSystemTool {
+    #[cfg(any(windows, test))]
+    fn windows_shell_target(self) -> Option<&'static str> {
         match self {
-            Self::Cleanmgr => "cleanmgr.exe",
-            Self::StorageSense => "ms-settings:storagesense",
-            Self::SysdmCpl => "sysdm.cpl",
+            Self::Cleanmgr => Some("cleanmgr.exe"),
+            Self::StorageSense => Some("ms-settings:storagesense"),
+            Self::SysdmCpl => Some("sysdm.cpl"),
+            Self::MacosStorageSettings | Self::MacosFdaSettings => None,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn macos_open_url(self) -> Option<&'static str> {
+        match self {
+            Self::MacosStorageSettings => {
+                Some("x-apple.systempreferences:com.apple.settings.Storage")
+            }
+            Self::MacosFdaSettings => {
+                Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+            }
+            Self::Cleanmgr | Self::StorageSense | Self::SysdmCpl => None,
         }
     }
 }
 
-fn parse_allowed_windows_tool(tool: &str) -> CoreResult<AllowedWindowsTool> {
+fn parse_allowed_system_tool(tool: &str) -> CoreResult<AllowedSystemTool> {
     match tool {
-        "cleanmgr.exe" => Ok(AllowedWindowsTool::Cleanmgr),
-        "ms-settings:storagesense" => Ok(AllowedWindowsTool::StorageSense),
-        "sysdm.cpl" => Ok(AllowedWindowsTool::SysdmCpl),
+        "cleanmgr.exe" => Ok(AllowedSystemTool::Cleanmgr),
+        "ms-settings:storagesense" => Ok(AllowedSystemTool::StorageSense),
+        "sysdm.cpl" => Ok(AllowedSystemTool::SysdmCpl),
+        "macos-storage-settings" => Ok(AllowedSystemTool::MacosStorageSettings),
+        "macos-fda-settings" => Ok(AllowedSystemTool::MacosFdaSettings),
         _ => Err(CoreError::InvalidInput(format!(
-            "tool '{tool}' is not in the Windows tool allowlist"
+            "tool '{tool}' is not in the system tool allowlist"
         ))),
     }
 }
 
 #[cfg(windows)]
-fn spawn_allowed_windows_tool(tool: AllowedWindowsTool) -> CoreResult<()> {
+fn spawn_allowed_system_tool(tool: AllowedSystemTool) -> CoreResult<()> {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+    let Some(target) = tool.windows_shell_target() else {
+        return Err(CoreError::Other(
+            "macOS system tools are only supported on macOS".into(),
+        ));
+    };
+
     let verb_wide = to_wide_null("open");
-    let target_wide = to_wide_null(tool.shell_target());
+    let target_wide = to_wide_null(target);
     let handle = unsafe {
         ShellExecuteW(
             None,
@@ -2972,22 +2855,36 @@ fn spawn_allowed_windows_tool(tool: AllowedWindowsTool) -> CoreResult<()> {
     let code = handle.0 as isize;
     if code <= 32 {
         return Err(CoreError::Other(format!(
-            "failed to launch '{}' (code {code})",
-            tool.shell_target()
+            "failed to launch '{target}' (code {code})"
         )));
     }
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn spawn_allowed_windows_tool(_tool: AllowedWindowsTool) -> CoreResult<()> {
+#[cfg(target_os = "macos")]
+fn spawn_allowed_system_tool(tool: AllowedSystemTool) -> CoreResult<()> {
+    let Some(url) = tool.macos_open_url() else {
+        return Err(CoreError::Other(
+            "Windows tools are only supported on Windows".into(),
+        ));
+    };
+
+    std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .map_err(|err| CoreError::Other(format!("failed to launch '{url}': {err}")))?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn spawn_allowed_system_tool(_tool: AllowedSystemTool) -> CoreResult<()> {
     Err(CoreError::Other(
-        "Windows tools are only supported on Windows".into(),
+        "system tools are only supported on Windows and macOS".into(),
     ))
 }
 
 #[tauri::command]
-pub async fn get_windows_bloat(
+pub async fn get_system_bloat(
     state: State<'_, AppState>,
     scan_id: Option<String>,
 ) -> CoreResult<Vec<BloatItemDto>> {
@@ -3004,21 +2901,34 @@ pub async fn get_windows_bloat(
             }
             let cache = {
                 let store = read_unpoison(&entry.store);
-                snapshot_bloat_from_store(&store)
+                snapshot_system_bloat_from_store(&store)
             };
-            Ok(inspect_bloat_from_cache(&cache))
+            Ok(inspect_system_bloat_from_cache(&cache))
         } else {
-            Ok(inspect_windows_bloat(None))
+            Ok(inspect_system_bloat(None))
         }
     })
     .await
-    .map_err(|e| CoreError::Other(format!("windows bloat task failed: {e}")))?
+    .map_err(|e| CoreError::Other(format!("system bloat task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn get_windows_bloat(
+    state: State<'_, AppState>,
+    scan_id: Option<String>,
+) -> CoreResult<Vec<BloatItemDto>> {
+    get_system_bloat(state, scan_id).await
+}
+
+#[tauri::command]
+pub fn launch_system_tool(tool: String) -> CoreResult<()> {
+    let allowed = parse_allowed_system_tool(&tool)?;
+    spawn_allowed_system_tool(allowed)
 }
 
 #[tauri::command]
 pub fn launch_windows_tool(tool: String) -> CoreResult<()> {
-    let allowed = parse_allowed_windows_tool(&tool)?;
-    spawn_allowed_windows_tool(allowed)
+    launch_system_tool(tool)
 }
 
 #[cfg(test)]
@@ -3488,16 +3398,16 @@ mod tests {
     #[test]
     fn launch_windows_tool_allowlist_rejects_arbitrary_commands() {
         assert_eq!(
-            parse_allowed_windows_tool("cleanmgr.exe").unwrap(),
-            AllowedWindowsTool::Cleanmgr
+            parse_allowed_system_tool("cleanmgr.exe").unwrap(),
+            AllowedSystemTool::Cleanmgr
         );
         assert_eq!(
-            parse_allowed_windows_tool("ms-settings:storagesense").unwrap(),
-            AllowedWindowsTool::StorageSense
+            parse_allowed_system_tool("ms-settings:storagesense").unwrap(),
+            AllowedSystemTool::StorageSense
         );
         assert_eq!(
-            parse_allowed_windows_tool("sysdm.cpl").unwrap(),
-            AllowedWindowsTool::SysdmCpl
+            parse_allowed_system_tool("sysdm.cpl").unwrap(),
+            AllowedSystemTool::SysdmCpl
         );
 
         for bad in [
@@ -3508,8 +3418,11 @@ mod tests {
             "sysdm.cpl ",
             "ms-settings:windowsupdate",
         ] {
-            let err = parse_allowed_windows_tool(bad).unwrap_err();
-            assert!(matches!(err, CoreError::InvalidInput(_)), "expected InvalidInput for '{bad}'");
+            let err = parse_allowed_system_tool(bad).unwrap_err();
+            assert!(
+                matches!(err, CoreError::InvalidInput(_)),
+                "expected InvalidInput for '{bad}'"
+            );
         }
     }
 
@@ -3523,12 +3436,15 @@ mod tests {
 
         let cache = {
             let guard = read_unpoison(&lock);
-            snapshot_bloat_from_store(&guard)
+            cuadisk_core::snapshot_bloat_from_store(&guard)
         };
         let _write_guard = lock
             .try_write()
             .expect("store lock must be released before bloat fallback disk checks");
-        assert_eq!(cache.sizes.get(r"c:\hiberfil.sys"), Some(&4096));
+        let expected_key = normalize_path_key(&cache.roots.hiberfil.to_string_lossy());
+        #[cfg(windows)]
+        assert_eq!(expected_key, r"c:\hiberfil.sys");
+        assert_eq!(cache.sizes.get(&expected_key), Some(&4096));
     }
 
     #[test]
@@ -3694,5 +3610,168 @@ mod tests {
         let cmp = second.compare_result.expect("expected compare result on 2nd scan");
         assert_eq!(cmp.root_delta_logical, 2500);
         assert_eq!(cmp.root_delta_allocated, 4096);
+    }
+
+    #[test]
+    fn parse_allowed_system_tool_accepts_windows_and_macos_allowlists() {
+        assert_eq!(
+            parse_allowed_system_tool("cleanmgr.exe").unwrap(),
+            AllowedSystemTool::Cleanmgr
+        );
+        assert_eq!(
+            parse_allowed_system_tool("ms-settings:storagesense").unwrap(),
+            AllowedSystemTool::StorageSense
+        );
+        assert_eq!(
+            parse_allowed_system_tool("sysdm.cpl").unwrap(),
+            AllowedSystemTool::SysdmCpl
+        );
+        assert_eq!(
+            parse_allowed_system_tool("macos-storage-settings").unwrap(),
+            AllowedSystemTool::MacosStorageSettings
+        );
+        assert_eq!(
+            parse_allowed_system_tool("macos-fda-settings").unwrap(),
+            AllowedSystemTool::MacosFdaSettings
+        );
+        assert_eq!(
+            AllowedSystemTool::Cleanmgr.windows_shell_target(),
+            Some("cleanmgr.exe")
+        );
+        assert_eq!(
+            AllowedSystemTool::StorageSense.windows_shell_target(),
+            Some("ms-settings:storagesense")
+        );
+        assert_eq!(
+            AllowedSystemTool::SysdmCpl.windows_shell_target(),
+            Some("sysdm.cpl")
+        );
+        assert_eq!(
+            AllowedSystemTool::MacosStorageSettings.windows_shell_target(),
+            None
+        );
+        assert_eq!(
+            AllowedSystemTool::MacosStorageSettings.macos_open_url(),
+            Some("x-apple.systempreferences:com.apple.settings.Storage")
+        );
+        assert_eq!(
+            AllowedSystemTool::MacosFdaSettings.macos_open_url(),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        );
+        assert_eq!(AllowedSystemTool::Cleanmgr.macos_open_url(), None);
+
+        for bad in [
+            "",
+            "sh -c rm",
+            "/bin/bash",
+            "cmd.exe",
+            "powershell.exe",
+            "cleanmgr.exe & calc.exe",
+            "sysdm.cpl ",
+            "ms-settings:windowsupdate",
+            "x-apple.systempreferences:com.apple.settings.Storage",
+        ] {
+            let err = parse_allowed_system_tool(bad).unwrap_err();
+            assert!(
+                matches!(err, CoreError::InvalidInput(_)),
+                "expected InvalidInput for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn get_platform_capabilities_returns_valid_os_profile() {
+        let caps = get_platform_capabilities();
+        #[cfg(windows)]
+        {
+            assert_eq!(caps.path_separator, "\\");
+            assert!(caps.supports_system_bloat);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(caps.path_separator, "/");
+            assert!(caps.supports_system_bloat);
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert_eq!(caps.path_separator, "/");
+            assert!(!caps.supports_system_bloat);
+        }
+    }
+
+    #[test]
+    fn app_state_cancel_all_active_cancels_all_inflight_work() {
+        let state = AppState::default();
+        let scan_tok = Arc::new(ScanCancelToken::new());
+        let dup_tok = Arc::new(ScanCancelToken::new());
+        let owner_tok = Arc::new(ScanCancelToken::new());
+        let op_tok = Arc::new(ScanCancelToken::new());
+
+        state.register_active_scan("scan-1".into(), Arc::clone(&scan_tok));
+        state.register_active_dup_scan("scan-1".into(), Arc::clone(&dup_tok));
+        state.register_active_owner_scan("scan-1".into(), Arc::clone(&owner_tok));
+        state.register_active_op("op-1".into(), Arc::clone(&op_tok));
+
+        state.cancel_all_active();
+
+        assert!(scan_tok.is_cancelled());
+        assert!(dup_tok.is_cancelled());
+        assert!(owner_tok.is_cancelled());
+        assert!(op_tok.is_cancelled());
+    }
+
+    #[test]
+    fn normalize_path_key_preserves_posix_paths_and_root() {
+        assert_eq!(normalize_path_key("/"), "/");
+        assert_eq!(normalize_path_key("///"), "/");
+        assert_eq!(normalize_path_key(" /Users//Alice/ "), "/users/alice");
+        assert_eq!(
+            normalize_path_key("/Users/Alice/Documents/Report.pdf"),
+            "/users/alice/documents/report.pdf"
+        );
+        // Existing Windows drive & UNC behavior remains intact.
+        assert_eq!(normalize_path_key(r"C:\"), r"c:\");
+        assert_eq!(normalize_path_key(r"\\?\C:\Users\Alice\"), r"c:\users\alice");
+        assert_eq!(
+            normalize_path_key(r"\\?\UNC\Server\Share\Folder\"),
+            r"\\server\share\folder"
+        );
+    }
+
+    #[test]
+    fn has_failed_error_for_key_matches_posix_descendants_without_false_positives() {
+        let failed = vec![
+            normalize_path_key("/Users/Alice/dir/file.txt"),
+            normalize_path_key("/Users/Alice/dir2/other.txt"),
+        ];
+
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/dir/file.txt"),
+            &failed
+        ));
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/dir/"),
+            &failed
+        ));
+        assert!(has_failed_error_for_key(
+            &normalize_path_key("/"),
+            &failed
+        ));
+        // Must not match sibling directory sharing prefix ("dir" vs "dir2" or "di").
+        assert!(!has_failed_error_for_key(
+            &normalize_path_key("/Users/Alice/di"),
+            &failed
+        ));
+        assert!(!has_failed_error_for_key(
+            &normalize_path_key("/Users/Bob"),
+            &failed
+        ));
+        // Empty key must never match anything.
+        assert!(!has_failed_error_for_key("", &failed));
+        // POSIX root must not match Windows failed keys.
+        let win_failed = vec![normalize_path_key(r"C:\Temp\locked.bin")];
+        assert!(!has_failed_error_for_key("/", &win_failed));
+        assert!(has_failed_error_for_key(r"c:\temp", &win_failed));
+        assert!(!has_failed_error_for_key(r"c:\tem", &win_failed));
     }
 }

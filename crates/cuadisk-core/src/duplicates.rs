@@ -111,6 +111,11 @@ pub fn collect_duplicate_candidates(
 
     let root = store.root_id();
     let is_combined = store.scan_mode() == ScanMode::Combined;
+    // APFS and POSIX walkers already deduplicate hardlinks accurately by full (st_dev, st_ino)
+    // and mark duplicates with `NodeFlags::HARDLINK_DEDUPED`. Skipping the secondary
+    // `(default_volume, node.frn)` set avoids false collisions across mounted APFS volumes
+    // (e.g. SSV vs Data under `/`) that share the same inode number.
+    let walker_deduped_hardlinks = matches!(store.scan_mode(), ScanMode::Apfs | ScanMode::Posix);
     let default_volume = volume_key_for_path(store.root_path());
     let skip_flags = NodeFlags::REPARSE
         | NodeFlags::SYMLINK
@@ -149,7 +154,7 @@ pub fn collect_duplicate_candidates(
             continue;
         }
 
-        if node.frn != 0 {
+        if !walker_deduped_hardlinks && node.frn != 0 {
             let vol = if is_combined && id != root {
                 volume_key_for_path(&path)
             } else {
@@ -171,13 +176,37 @@ pub fn collect_duplicate_candidates(
     candidates
 }
 
+fn open_for_hashing(path: &Path) -> Option<File> {
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::dedup::is_dataless_path(path) {
+        return None;
+    }
+    let ext = to_extended_path(path);
+    #[cfg(unix)]
+    let file = {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(ext)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = File::open(ext).ok()?;
+    Some(file)
+}
+
 fn partial_blake3(path: &Path, expected_size: u64, cancel: &ScanCancelToken) -> Option<[u8; 32]> {
     if cancel.is_cancelled() {
         return None;
     }
-    let ext = to_extended_path(path);
-    let mut file = File::open(ext).ok()?;
+    let mut file = open_for_hashing(path)?;
     let meta = file.metadata().ok()?;
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::dedup::is_dataless_metadata(&meta) {
+        return None;
+    }
     if !meta.is_file() || meta.len() != expected_size {
         return None;
     }
@@ -217,13 +246,20 @@ fn partial_blake3(path: &Path, expected_size: u64, cancel: &ScanCancelToken) -> 
     Some(*hasher.finalize().as_bytes())
 }
 
-fn full_blake3(path: &Path, expected_size: Option<u64>, cancel: &ScanCancelToken) -> Option<[u8; 32]> {
+pub(crate) fn full_blake3(
+    path: &Path,
+    expected_size: Option<u64>,
+    cancel: &ScanCancelToken,
+) -> Option<[u8; 32]> {
     if cancel.is_cancelled() {
         return None;
     }
-    let ext = to_extended_path(path);
-    let mut file = File::open(ext).ok()?;
+    let mut file = open_for_hashing(path)?;
     let meta = file.metadata().ok()?;
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::dedup::is_dataless_metadata(&meta) {
+        return None;
+    }
     if !meta.is_file() {
         return None;
     }
@@ -383,6 +419,13 @@ pub fn find_duplicates_from_candidates(
                 return None;
             }
             cands.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.node_id.cmp(&b.node_id)));
+            #[cfg(target_os = "macos")]
+            let cands = filter_shared_extent_candidates(cands, |a, b| {
+                crate::platform::macos::dedup::files_share_apfs_extents(a, b)
+            });
+            if cands.len() < 2 {
+                return None;
+            }
             let hash_hex = blake3::Hash::from_bytes(hash).to_hex().to_string();
             let node_ids = cands.iter().map(|c| c.node_id).collect();
             let paths = cands.into_iter().map(|c| c.path).collect();
@@ -406,6 +449,29 @@ pub fn find_duplicates_from_candidates(
     });
 
     Ok(groups)
+}
+
+/// Keep one representative per shared-extent equivalence class so APFS clones
+/// that already share physical data blocks are not re-flagged as redundant duplicates.
+#[cfg(any(target_os = "macos", test))]
+fn filter_shared_extent_candidates<F>(
+    cands: Vec<DuplicateCandidate>,
+    mut shares_extents: F,
+) -> Vec<DuplicateCandidate>
+where
+    F: FnMut(&Path, &Path) -> bool,
+{
+    let mut kept: Vec<DuplicateCandidate> = Vec::with_capacity(cands.len());
+    for cand in cands {
+        let cand_path = Path::new(&cand.path);
+        let already_cloned = kept
+            .iter()
+            .any(|existing| shares_extents(Path::new(&existing.path), cand_path));
+        if !already_cloned {
+            kept.push(cand);
+        }
+    }
+    kept
 }
 
 fn path_is_inside_folder(file_path_norm: &str, folder_norm: &str) -> bool {
@@ -556,7 +622,21 @@ pub fn deduplicate_hardlink_detailed(
     {
         win32_dedup::deduplicate_hardlink_win32(master_path, duplicate_paths)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::platform::posix_common::deduplicate_posix_hardlink_detailed(
+            master_path,
+            duplicate_paths,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::dedup::deduplicate_apfs_clone_detailed(
+            master_path,
+            duplicate_paths,
+        )
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = master_path;
         let mut outcome = HardlinkBatchOutcome::default();
@@ -1488,5 +1568,149 @@ mod tests {
             as_master.errors
         );
         assert_eq!(std::fs::read(&master).unwrap(), vec![9u8; 4096]);
+    }
+
+    #[test]
+    fn duplicates_stage3_excludes_cloud_offline_nodes() {
+        let mut store = ScanStore::new("/Users/alice/iCloud".to_owned(), ScanMode::Apfs);
+        let root = store.root_id();
+        let local_a = store.add_node(
+            root,
+            "local_a.bin",
+            NodeFlags::empty(),
+            16_384,
+            16_384,
+            100,
+            100,
+            100,
+            1,
+        );
+        let local_b = store.add_node(
+            root,
+            "local_b.bin",
+            NodeFlags::empty(),
+            16_384,
+            16_384,
+            100,
+            100,
+            100,
+            2,
+        );
+        let cloud_a = store.add_node(
+            root,
+            "icloud_a.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            16_384,
+            0,
+            100,
+            100,
+            100,
+            3,
+        );
+        let cloud_b = store.add_node(
+            root,
+            "icloud_b.bin",
+            NodeFlags::CLOUD_OFFLINE,
+            16_384,
+            0,
+            100,
+            100,
+            100,
+            4,
+        );
+        store.finalize_aggregation();
+
+        let candidates = collect_duplicate_candidates(&store, root, 0);
+        let ids: Vec<NodeId> = candidates.iter().map(|c| c.node_id).collect();
+        assert!(ids.contains(&local_a));
+        assert!(ids.contains(&local_b));
+        assert!(
+            !ids.contains(&cloud_a) && !ids.contains(&cloud_b),
+            "CLOUD_OFFLINE iCloud dataless files must never be collected for hashing: {candidates:?}"
+        );
+        assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn filter_shared_extent_candidates_drops_already_cloned_pairs_and_keeps_distinct_copies() {
+        let make = |idx: u32, path: &str| DuplicateCandidate {
+            node_id: NodeId(idx),
+            path: path.to_owned(),
+            file_size: 16_384,
+            mtime_secs: 100,
+        };
+
+        // Pair that already shares extents collapses to 1 candidate (excluded from duplicates).
+        let cloned_pair = vec![make(1, "/data/a.bin"), make(2, "/data/b.bin")];
+        let kept_pair = filter_shared_extent_candidates(cloned_pair, |a, b| {
+            matches!(
+                (a.to_str(), b.to_str()),
+                (Some("/data/a.bin"), Some("/data/b.bin"))
+            )
+        });
+        assert_eq!(kept_pair.len(), 1);
+        assert_eq!(kept_pair[0].path, "/data/a.bin");
+
+        // Group where {a, b} share extents while c is an independent copy keeps [a, c].
+        let mixed = vec![
+            make(1, "/data/a.bin"),
+            make(2, "/data/b.bin"),
+            make(3, "/data/c.bin"),
+        ];
+        let kept_mixed = filter_shared_extent_candidates(mixed, |a, b| {
+            matches!(
+                (a.to_str(), b.to_str()),
+                (Some("/data/a.bin"), Some("/data/b.bin"))
+            )
+        });
+        let kept_paths: Vec<&str> = kept_mixed.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(kept_paths, vec!["/data/a.bin", "/data/c.bin"]);
+    }
+
+    #[test]
+    fn apfs_and_posix_candidates_rely_on_walker_hardlink_flag_not_frn_dedup() {
+        let mut store = ScanStore::new("/", ScanMode::Apfs);
+        let root = store.root_id();
+        // Same inode (frn = 42) on two different volumes (e.g. SSV vs Data) without HARDLINK_DEDUPED
+        let ssv_file = store.add_node(root, "ssv.bin", NodeFlags::empty(), 4096, 4096, 1, 1, 1, 42);
+        let data_file = store.add_node(root, "data.bin", NodeFlags::empty(), 4096, 4096, 1, 1, 1, 42);
+        // True hardlink duplicate marked by the walker IS skipped
+        let hardlink_dup = store.add_node(
+            root,
+            "hardlink.bin",
+            NodeFlags::HARDLINK_DEDUPED,
+            4096,
+            0,
+            1,
+            1,
+            1,
+            42,
+        );
+        store.finalize_aggregation();
+
+        let candidates = collect_duplicate_candidates(&store, root, 0);
+        let ids: Vec<NodeId> = candidates.iter().map(|c| c.node_id).collect();
+        assert!(ids.contains(&ssv_file));
+        assert!(ids.contains(&data_file));
+        assert!(!ids.contains(&hardlink_dup));
+        assert_eq!(ids.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hashing_refuses_symlinks_without_following() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("real.bin");
+        let link = tmp.path().join("link.bin");
+        std::fs::write(&target, vec![7u8; 4096]).unwrap();
+        symlink(&target, &link).unwrap();
+
+        let cancel = ScanCancelToken::new();
+        assert!(partial_blake3(&target, 4096, &cancel).is_some());
+        assert!(full_blake3(&target, Some(4096), &cancel).is_some());
+        assert!(partial_blake3(&link, 4096, &cancel).is_none());
+        assert!(full_blake3(&link, Some(4096), &cancel).is_none());
     }
 }

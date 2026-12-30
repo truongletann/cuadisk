@@ -21,6 +21,7 @@ import {
   getExtensionsSummary,
   getTreeChildren,
 } from "../../lib/ipc";
+import { joinPath } from "../../lib/path";
 import { assessPathSafety } from "../../lib/safety";
 import { useAppStore } from "../../store/appStore";
 import type {
@@ -507,27 +508,18 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
     useAppStore.getState().setScope(tabId, parentId);
   }, [rootId, scopeNodeId, tab, tabId]);
 
-  const joinScopeChildPath = useCallback((base: string, child: string) => {
-    if (!base) return child;
-    if (base.startsWith("/")) {
-      const clean = base.replace(/\/+$/, "");
-      return clean ? `${clean}/${child}` : `/${child}`;
-    }
-    return `${base.replace(/[\\/]+$/, "")}\\${child}`;
-  }, []);
-
   const handleSliceDrill = useCallback(
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null) return;
       const store = useAppStore.getState();
       if (slice.isDir) {
-        const nextPath = joinScopeChildPath(scopePath, slice.label);
+        const nextPath = joinPath(scopePath, slice.label);
         store.setScope(tabId, slice.nodeId, { parentId: scopeNodeId, path: nextPath });
       } else {
         store.setSelection(tabId, [slice.nodeId], slice.bytes);
       }
     },
-    [joinScopeChildPath, scopeNodeId, scopePath, tabId],
+    [scopeNodeId, scopePath, tabId],
   );
 
   const chartsTotalBytes = useMemo(
@@ -640,8 +632,10 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
   const stageSliceToCollector = useCallback(
     (slice: ChartSliceDto) => {
       if (slice.nodeId === null || slice.nodeId === rootId) return;
-      const childPath = joinScopeChildPath(scopePath, slice.label);
-      useAppStore.getState().stageItems([
+      const childPath = joinPath(scopePath, slice.label);
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.scanId === scanId);
+      store.stageItems([
         {
           scanId,
           nodeId: slice.nodeId,
@@ -649,16 +643,19 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           path: childPath,
           bytes: slice.bytes,
           isDir: slice.isDir,
+          isSsh: tab ? tab.mode === "ssh" || tab.isSsh : undefined,
         },
       ]);
     },
-    [joinScopeChildPath, rootId, scanId, scopePath],
+    [rootId, scanId, scopePath],
   );
 
   const stageNodeToCollector = useCallback(
     (node: NodeRowDto) => {
       if (node.nodeId === rootId) return;
-      useAppStore.getState().stageItems([
+      const store = useAppStore.getState();
+      const tab = store.tabs.find((tb) => tb.scanId === scanId);
+      store.stageItems([
         {
           scanId,
           nodeId: node.nodeId,
@@ -668,6 +665,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
           isDir: node.isDir,
           flags: node.flags,
           extension: node.extension,
+          isSsh: tab ? tab.mode === "ssh" || tab.isSsh : undefined,
         },
       ]);
     },
@@ -1242,7 +1240,7 @@ export function ChartsTab({ tabId, scanId, scopeNodeId, rootId = 0 }: ChartsTabP
                 const isActive = activeInspectIdx === idx;
                 const clickable = slice.nodeId !== null;
                 const canStage = clickable && slice.nodeId !== rootId;
-                const childPath = joinScopeChildPath(scopePath, slice.label);
+                const childPath = joinPath(scopePath, slice.label);
                 const safety = clickable
                   ? assessPathSafety({
                       name: slice.label,

@@ -4,8 +4,10 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::scanner::{normalize_display_target, ScanCancelToken, ScanMode, ScanOptions};
-use crate::store::{NodeFlags, NodeId, ScanStore};
+use crate::platform::path::{normalize_display_target, split_norm_path, PathStyle};
+#[cfg(windows)]
+use crate::scanner::{ScanCancelToken, ScanOptions};
+use crate::store::{NodeFlags, NodeId, ScanMode, ScanStore};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -447,75 +449,167 @@ fn extract_project_name(store: &ScanStore, project_dir: NodeId, project_path: &s
             return name.to_string();
         }
     }
-    Path::new(project_path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| project_path.to_string())
+    let (style, is_unc, parts) = split_norm_path(project_path);
+    let is_root = match style {
+        PathStyle::Windows if is_unc => parts.len() <= 2,
+        PathStyle::Windows => {
+            parts.len() == 1
+                && parts[0].len() == 2
+                && parts[0].as_bytes()[0].is_ascii_alphabetic()
+                && parts[0].as_bytes()[1] == b':'
+        }
+        PathStyle::Posix => parts.is_empty(),
+    };
+    if !is_root {
+        if let Some(last) = parts.last() {
+            if !last.is_empty() {
+                return (*last).to_string();
+            }
+        }
+    }
+    project_path.to_string()
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn macos_global_cache_specs(home: &Path) -> Vec<GlobalCacheSpec> {
+    let base = normalize_display_target(&home.to_string_lossy());
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let join_posix = |rel: &str| {
+        if base == "/" {
+            format!("/{rel}")
+        } else {
+            format!("{base}/{rel}")
+        }
+    };
+
+    vec![
+        GlobalCacheSpec {
+            kind: "pip-cache",
+            display_name: "pip cache",
+            path: join_posix("Library/Caches/pip"),
+        },
+        GlobalCacheSpec {
+            kind: "uv-cache",
+            display_name: "uv cache",
+            path: join_posix("Library/Caches/uv"),
+        },
+        GlobalCacheSpec {
+            kind: "homebrew-cache",
+            display_name: "Homebrew cache",
+            path: join_posix("Library/Caches/Homebrew"),
+        },
+        GlobalCacheSpec {
+            kind: "pnpm-store",
+            display_name: "pnpm store",
+            path: join_posix("Library/pnpm/store"),
+        },
+        GlobalCacheSpec {
+            kind: "npm-cache",
+            display_name: "npm cache",
+            path: join_posix(".npm/_cacache"),
+        },
+        GlobalCacheSpec {
+            kind: "cargo-cache",
+            display_name: "Cargo registry cache",
+            path: join_posix(".cargo/registry/cache"),
+        },
+        GlobalCacheSpec {
+            kind: "gradle-caches",
+            display_name: "Gradle caches",
+            path: join_posix(".gradle/caches"),
+        },
+        GlobalCacheSpec {
+            kind: "nuget-packages",
+            display_name: "NuGet packages",
+            path: join_posix(".nuget/packages"),
+        },
+        GlobalCacheSpec {
+            kind: "xcode-derived-data",
+            display_name: "Xcode DerivedData",
+            path: join_posix("Library/Developer/Xcode/DerivedData"),
+        },
+    ]
 }
 
 fn default_global_cache_specs() -> Vec<GlobalCacheSpec> {
-    let mut specs = Vec::new();
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        let base = Path::new(&local_app_data);
-        if !base.as_os_str().is_empty() {
-            specs.push(GlobalCacheSpec {
-                kind: "npm-cache",
-                display_name: "npm cache",
-                path: base.join("npm-cache").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "pnpm-store",
-                display_name: "pnpm store",
-                path: base.join("pnpm").join("store").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "pip-cache",
-                display_name: "pip cache",
-                path: base.join("pip").join("cache").to_string_lossy().to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "uv-cache",
-                display_name: "uv cache",
-                path: base.join("uv").join("cache").to_string_lossy().to_string(),
-            });
-        }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| macos_global_cache_specs(Path::new(&home)))
+            .unwrap_or_default()
     }
-    if let Some(user_profile) = std::env::var_os("USERPROFILE") {
-        let base = Path::new(&user_profile);
-        if !base.as_os_str().is_empty() {
-            specs.push(GlobalCacheSpec {
-                kind: "cargo-cache",
-                display_name: "Cargo registry cache",
-                path: base
-                    .join(".cargo")
-                    .join("registry")
-                    .join("cache")
-                    .to_string_lossy()
-                    .to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "nuget-packages",
-                display_name: "NuGet packages",
-                path: base
-                    .join(".nuget")
-                    .join("packages")
-                    .to_string_lossy()
-                    .to_string(),
-            });
-            specs.push(GlobalCacheSpec {
-                kind: "gradle-caches",
-                display_name: "Gradle caches",
-                path: base
-                    .join(".gradle")
-                    .join("caches")
-                    .to_string_lossy()
-                    .to_string(),
-            });
+
+    #[cfg(windows)]
+    {
+        let mut specs = Vec::new();
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let base = Path::new(&local_app_data);
+            if !base.as_os_str().is_empty() {
+                specs.push(GlobalCacheSpec {
+                    kind: "npm-cache",
+                    display_name: "npm cache",
+                    path: base.join("npm-cache").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "pnpm-store",
+                    display_name: "pnpm store",
+                    path: base.join("pnpm").join("store").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "pip-cache",
+                    display_name: "pip cache",
+                    path: base.join("pip").join("cache").to_string_lossy().to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "uv-cache",
+                    display_name: "uv cache",
+                    path: base.join("uv").join("cache").to_string_lossy().to_string(),
+                });
+            }
         }
+        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+            let base = Path::new(&user_profile);
+            if !base.as_os_str().is_empty() {
+                specs.push(GlobalCacheSpec {
+                    kind: "cargo-cache",
+                    display_name: "Cargo registry cache",
+                    path: base
+                        .join(".cargo")
+                        .join("registry")
+                        .join("cache")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "nuget-packages",
+                    display_name: "NuGet packages",
+                    path: base
+                        .join(".nuget")
+                        .join("packages")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+                specs.push(GlobalCacheSpec {
+                    kind: "gradle-caches",
+                    display_name: "Gradle caches",
+                    path: base
+                        .join(".gradle")
+                        .join("caches")
+                        .to_string_lossy()
+                        .to_string(),
+                });
+            }
+        }
+        specs
     }
-    specs
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Vec::new()
+    }
 }
 
 fn find_dir_node_by_path(store: &ScanStore, target_norm: &str) -> Option<NodeId> {
@@ -547,9 +641,22 @@ fn walk_store_subpath(
     base_norm: &str,
     target_norm: &str,
 ) -> Option<NodeId> {
-    let (base_unc, base_parts) = split_norm_path(base_norm);
-    let (target_unc, target_parts) = split_norm_path(target_norm);
-    if base_unc != target_unc || base_parts.is_empty() || target_parts.len() < base_parts.len() {
+    if base_norm.is_empty() || target_norm.is_empty() {
+        return None;
+    }
+    let (base_style, base_unc, base_parts) = split_norm_path(base_norm);
+    let (target_style, target_unc, target_parts) = split_norm_path(target_norm);
+    if base_style != target_style || base_unc != target_unc {
+        return None;
+    }
+    match base_style {
+        PathStyle::Windows if base_parts.is_empty() => return None,
+        PathStyle::Posix if !base_norm.starts_with('/') || !target_norm.starts_with('/') => {
+            return None;
+        }
+        _ => {}
+    }
+    if target_parts.len() < base_parts.len() {
         return None;
     }
     for (a, b) in base_parts.iter().zip(target_parts.iter()) {
@@ -560,28 +667,29 @@ fn walk_store_subpath(
 
     let mut cur = base_id;
     for seg in &target_parts[base_parts.len()..] {
-        let mut next = None;
+        let mut exact_next = None;
+        let mut ci_next = None;
         for child in store.children_of(cur) {
             let node = store.node(child);
-            if node.is_dir() && eq_case_insensitive(store.name(child), seg) {
-                next = Some(child);
+            if !node.is_dir() {
+                continue;
+            }
+            let name = store.name(child);
+            if name == *seg {
+                exact_next = Some(child);
                 break;
             }
+            if ci_next.is_none() && eq_case_insensitive(name, seg) {
+                ci_next = Some(child);
+            }
         }
-        cur = next?;
+        cur = exact_next.or(ci_next)?;
     }
     if store.node(cur).is_dir() && !store.node(cur).is_tombstoned() {
         Some(cur)
     } else {
         None
     }
-}
-
-#[inline]
-fn split_norm_path(norm: &str) -> (bool, Vec<&str>) {
-    let is_unc = norm.starts_with(r"\\");
-    let parts = norm.split('\\').filter(|s| !s.is_empty()).collect();
-    (is_unc, parts)
 }
 
 #[inline]
@@ -1321,6 +1429,20 @@ mod tests {
     }
 
     #[test]
+    fn find_dir_node_by_path_handles_posix_root_store() {
+        let mut store = ScanStore::new("/", ScanMode::Apfs);
+        let users = store.add_node(store.root_id(), "Users", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let alice = store.add_node(users, "alice", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let caches = store.add_node(alice, "Library", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        let pip = store.add_node(caches, "pip", NodeFlags::DIR, 0, 0, 0, 0, 0, 0);
+        store.finalize_aggregation();
+
+        assert_eq!(find_dir_node_by_path(&store, "/"), Some(store.root_id()));
+        assert_eq!(find_dir_node_by_path(&store, "/Users/alice/Library/pip"), Some(pip));
+        assert_eq!(find_dir_node_by_path(&store, r"C:\Users\alice"), None);
+    }
+
+    #[test]
     fn dev_artifact_dto_serializes_with_camel_case_keys() {
         let dto = DevArtifactDto {
             node_id: Some(42),
@@ -1348,6 +1470,39 @@ mod tests {
             "\"isGlobalCache\"",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
+        }
+    }
+
+    #[test]
+    fn macos_global_cache_specs_covers_expected_developer_paths() {
+        let specs = macos_global_cache_specs(Path::new("/Users/alice"));
+        let by_kind: HashMap<&str, &str> = specs
+            .iter()
+            .map(|s| (s.kind, s.path.as_str()))
+            .collect();
+
+        let expected = [
+            ("pip-cache", "/Users/alice/Library/Caches/pip"),
+            ("uv-cache", "/Users/alice/Library/Caches/uv"),
+            ("homebrew-cache", "/Users/alice/Library/Caches/Homebrew"),
+            ("pnpm-store", "/Users/alice/Library/pnpm/store"),
+            ("npm-cache", "/Users/alice/.npm/_cacache"),
+            ("cargo-cache", "/Users/alice/.cargo/registry/cache"),
+            ("gradle-caches", "/Users/alice/.gradle/caches"),
+            ("nuget-packages", "/Users/alice/.nuget/packages"),
+            (
+                "xcode-derived-data",
+                "/Users/alice/Library/Developer/Xcode/DerivedData",
+            ),
+        ];
+
+        assert_eq!(specs.len(), expected.len());
+        for (kind, path) in expected {
+            assert_eq!(
+                by_kind.get(kind).copied(),
+                Some(path),
+                "missing or mismatched macOS cache spec for {kind}"
+            );
         }
     }
 }

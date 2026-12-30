@@ -1,4 +1,5 @@
 import { NODE_FLAGS } from "../types/api";
+import { isDescendantPath, normalizePathKey } from "./path";
 
 export type SafetyTier = "safe" | "caution" | "system" | "cloud";
 
@@ -59,6 +60,8 @@ const SAFE_DIR_NAMES = new Set([
   "$recycle.bin",
   "prefetch",
 ]);
+
+const POSIX_SAFE_BUILD_DIR_NAMES = new Set(["target", "dist", "build"]);
 
 const SYSTEM_DIR_NAMES = new Set([
   "windows",
@@ -140,12 +143,16 @@ const LINUX_SYSTEM_ROOTS = new Set([
 
 const LINUX_CAUTION_ROOTS = new Set(["home", "opt", "srv", "mnt"]);
 
+function matchesPrefixPath(normPath: string, prefix: string): boolean {
+  return normPath === prefix || normPath.startsWith(`${prefix}/`);
+}
+
 export function normalizeWinPathKey(path: string): string {
-  return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  return normalizePathKey(path);
 }
 
 function normalizeWinPath(path: string): string {
-  return normalizeWinPathKey(path);
+  return normalizePathKey(path);
 }
 
 /**
@@ -157,7 +164,7 @@ function normalizeWinPath(path: string): string {
 export function analyzeStagedItems<T extends StagedLikeItem>(items: T[]): StagedAnalysis<T> {
   const normalized = items.map((item) => ({
     item,
-    key: normalizeWinPathKey(item.path),
+    key: normalizePathKey(item.path),
   }));
 
   // Sort shortest path first so parents are always visited before descendants.
@@ -167,7 +174,7 @@ export function analyzeStagedItems<T extends StagedLikeItem>(items: T[]): Staged
 
   for (const entry of sorted) {
     const coveringParent = kept.find(
-      (anc) => anc.item.isDir && entry.key.startsWith(`${anc.key}\\`),
+      (anc) => anc.item.isDir && isDescendantPath(anc.key, entry.key),
     );
     if (coveringParent) {
       coveredByMap.set(entry.key, coveringParent.item.name);
@@ -216,10 +223,10 @@ function getSegments(normPath: string): string[] {
 }
 
 /**
- * Classifies a Windows file or folder into SpaceFree-style 3-tier safety guidance:
+ * Classifies a Windows, macOS, or Linux file/folder into SpaceFree-style 3-tier safety guidance:
  * - `system`: OS / protected / critical boot & metadata paths (do not touch)
  * - `safe`: known caches, temp directories, build/dependency artifacts safe to clean
- * - `caution`: user downloads, installers, archives, virtual disks, or generic build folders
+ * - `caution`: user downloads, installers, archives, virtual disks, or app/user folders
  * Returns `null` for ordinary neutral user files/folders to avoid visual noise.
  */
 export function assessPathSafety(input: {
@@ -234,7 +241,7 @@ export function assessPathSafety(input: {
   const isPosixPath = trimmedPath.startsWith("/");
   const flags = input.flags ?? 0;
 
-  // 0. Cloud-only / OneDrive Files On-Demand must be surfaced explicitly before generic rules
+  // 0. Cloud-only / OneDrive / iCloud dataless files must be surfaced explicitly before generic rules
   if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
     return {
       tier: "cloud",
@@ -243,52 +250,101 @@ export function assessPathSafety(input: {
     };
   }
 
-  // 0b. Linux / POSIX remote paths (SSH sessions)
+  // 0b. macOS & Linux POSIX paths (local macOS APFS/POSIX and SSH sessions)
   if (isPosixPath) {
-    const posixNorm = trimmedPath.replace(/\/+$/, "").toLowerCase() || "/";
+    const posixNorm = normalizePathKey(trimmedPath) || "/";
     const posixSegs = posixNorm.split("/").filter(Boolean);
     const topSeg = posixSegs[0] ?? "";
+    const macUserRel =
+      topSeg === "users" && posixSegs.length >= 3
+        ? `/${posixSegs.slice(2).join("/")}`
+        : null;
 
-    // Safe Linux caches & temp first
+    // 1. Protected macOS & Linux OS / system / database dirs (Danger / "system" tier)
+    const isMacSystem =
+      posixNorm === "/" ||
+      matchesPrefixPath(posixNorm, "/system") ||
+      matchesPrefixPath(posixNorm, "/private/etc") ||
+      matchesPrefixPath(posixNorm, "/private/var/db") ||
+      matchesPrefixPath(posixNorm, "/private/var/vm") ||
+      matchesPrefixPath(posixNorm, "/library/systemextensions") ||
+      matchesPrefixPath(posixNorm, "/library/extensions");
+
+    const isLinuxSystem =
+      LINUX_SYSTEM_ROOTS.has(topSeg) ||
+      matchesPrefixPath(posixNorm, "/var/lib/mysql") ||
+      matchesPrefixPath(posixNorm, "/var/lib/postgresql");
+
+    if (isMacSystem || isLinuxSystem) {
+      return {
+        tier: "system",
+        reasonKey: "safety.reason.system",
+        consequenceKey: isMacSystem ? "safety.consequence.system" : "safety.consequence.linuxSystem",
+      };
+    }
+
+    // 2. macOS root /Applications and /Library paths always require caution
+    // (evaluated before generic safe dir names so bundle internals like
+    // /Applications/Foo.app/Contents/Resources/node_modules or /Library/Caches
+    // are never marked safe to delete)
     if (
-      posixNorm === "/tmp" ||
-      posixNorm.startsWith("/tmp/") ||
+      matchesPrefixPath(posixNorm, "/applications") ||
+      matchesPrefixPath(posixNorm, "/library")
+    ) {
+      return {
+        tier: "caution",
+        reasonKey: "safety.reason.review",
+        consequenceKey: "safety.consequence.general",
+      };
+    }
+
+    // 3. Safe macOS & Linux caches, temp, Trash, and developer build artifacts
+    const isMacSafePath =
+      matchesPrefixPath(posixNorm, "/private/tmp") ||
+      (macUserRel !== null &&
+        (matchesPrefixPath(macUserRel, "/library/caches") ||
+          matchesPrefixPath(macUserRel, "/library/logs") ||
+          matchesPrefixPath(macUserRel, "/library/developer/xcode/deriveddata") ||
+          matchesPrefixPath(macUserRel, "/.trash")));
+
+    const isLinuxSafePath =
+      matchesPrefixPath(posixNorm, "/tmp") ||
       posixNorm.startsWith("/var/cache/apt") ||
       posixNorm.startsWith("/var/cache/dnf") ||
-      posixNorm.startsWith("/var/log/journal") ||
-      (input.isDir && (SAFE_DIR_NAMES.has(nameLower) || nameLower === ".cache"))
-    ) {
+      posixNorm.startsWith("/var/log/journal");
+
+    const isPosixSafeDir =
+      input.isDir &&
+      (SAFE_DIR_NAMES.has(nameLower) ||
+        POSIX_SAFE_BUILD_DIR_NAMES.has(nameLower) ||
+        nameLower === ".cache");
+
+    if (isMacSafePath || isLinuxSafePath || isPosixSafeDir) {
       const isDevDeps =
         nameLower === "node_modules" ||
         nameLower === ".venv" ||
         nameLower === "venv" ||
         nameLower === ".next" ||
         nameLower === ".nuxt" ||
-        nameLower === ".turbo";
+        nameLower === ".turbo" ||
+        POSIX_SAFE_BUILD_DIR_NAMES.has(nameLower);
       return {
         tier: "safe",
         reasonKey: isDevDeps ? "safety.reason.devOrCache" : "safety.reason.cacheTemp",
-        consequenceKey: isDevDeps ? "safety.consequence.devDeps" : "safety.consequence.cacheTemp",
+        consequenceKey:
+          nameLower === "target"
+            ? "safety.consequence.rustTarget"
+            : isDevDeps
+              ? "safety.consequence.devDeps"
+              : "safety.consequence.cacheTemp",
       };
     }
 
-    // Protected Linux OS & database dirs
+    // 4. Safe compressed/rotated logs & temp files
     if (
-      LINUX_SYSTEM_ROOTS.has(topSeg) ||
-      posixNorm === "/var/lib/mysql" ||
-      posixNorm.startsWith("/var/lib/mysql/") ||
-      posixNorm === "/var/lib/postgresql" ||
-      posixNorm.startsWith("/var/lib/postgresql/")
+      !input.isDir &&
+      (nameLower.endsWith(".log.gz") || nameLower.endsWith(".old") || nameLower.endsWith(".tmp"))
     ) {
-      return {
-        tier: "system",
-        reasonKey: "safety.reason.system",
-        consequenceKey: "safety.consequence.linuxSystem",
-      };
-    }
-
-    // Safe compressed/rotated logs & temp files
-    if (!input.isDir && (nameLower.endsWith(".log.gz") || nameLower.endsWith(".old") || nameLower.endsWith(".tmp"))) {
       return {
         tier: "safe",
         reasonKey: "safety.reason.tempFile",
@@ -296,20 +352,27 @@ export function assessPathSafety(input: {
       };
     }
 
-    // Caution Linux directories & backups/archives
+    // 5. Caution user-scoped macOS data & Linux service directories
+    const isMacUserCautionPath =
+      macUserRel !== null &&
+      (matchesPrefixPath(macUserRel, "/library/application support") ||
+        matchesPrefixPath(macUserRel, "/library/containers") ||
+        matchesPrefixPath(macUserRel, "/documents") ||
+        matchesPrefixPath(macUserRel, "/desktop") ||
+        matchesPrefixPath(macUserRel, "/pictures"));
+
     if (
-      posixNorm === "/var/lib/docker" ||
-      posixNorm.startsWith("/var/lib/docker/") ||
+      isMacUserCautionPath ||
+      matchesPrefixPath(posixNorm, "/var/lib/docker") ||
       posixNorm === "/var/www" ||
-      (input.isDir && (LINUX_CAUTION_ROOTS.has(topSeg) && posixSegs.length === 1 || CAUTION_DIR_NAMES.has(nameLower)))
+      (input.isDir &&
+        ((LINUX_CAUTION_ROOTS.has(topSeg) && posixSegs.length === 1) ||
+          CAUTION_DIR_NAMES.has(nameLower)))
     ) {
       return {
         tier: "caution",
         reasonKey: "safety.reason.review",
-        consequenceKey:
-          nameLower === "target"
-            ? "safety.consequence.rustTarget"
-            : "safety.consequence.general",
+        consequenceKey: "safety.consequence.general",
       };
     }
 

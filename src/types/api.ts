@@ -1,4 +1,38 @@
-export type ScanMode = "ntfsMft" | "win32" | "combined" | "importedCsv" | "ssh";
+export type ScanMode =
+  | "ntfsMft"
+  | "win32"
+  | "apfs"
+  | "posix"
+  | "combined"
+  | "importedCsv"
+  | "ssh";
+export type PlatformOs = "windows" | "macos" | "linux";
+export type ElevationModel = "uacAdmin" | "fullDiskAccess" | "none";
+export type DedupStrategy = "ntfsHardlink" | "apfsClone" | "posixHardlink";
+export type TitlebarStyle = "customWindows" | "macosOverlay" | "native";
+
+export interface PlatformCapabilities {
+  os: PlatformOs;
+  pathSeparator: string;
+  titlebarStyle: TitlebarStyle;
+  elevationModel: ElevationModel;
+  dedupStrategy: DedupStrategy;
+  supportsMft: boolean;
+  supportsExplorerMenu: boolean;
+  supportsPortableMode: boolean;
+  supportsSystemBloat: boolean;
+  fileManagerName: string;
+  trashName: string;
+  shortcutModifier: string;
+}
+
+export interface DiskAccessStatus {
+  granted: boolean;
+  model: ElevationModel;
+  canOpenSettings: boolean;
+  detail?: string | null;
+}
+
 export type SizeMode = "logical" | "allocated";
 export type UnitMode = "auto" | "gb" | "mb" | "kb";
 export type ThemeMode = "dark" | "light";
@@ -63,6 +97,7 @@ export interface DriveInfo {
   freeBytes: number;
   clusterSize: number;
   mftEligible: boolean;
+  storagePoolId?: string;
 }
 
 export interface TopChildPreview {
@@ -359,6 +394,7 @@ export interface BloatItemDto {
   title: string;
   path: string;
   bytes: number;
+  sizeLabel?: string;
   explanationKey: string;
   safeAction: BloatAction;
 }

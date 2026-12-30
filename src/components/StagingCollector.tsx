@@ -14,11 +14,8 @@ import {
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
 import { deleteNodes, getDrives, isTauriRuntime, openExplorer } from "../lib/ipc";
-import {
-  analyzeStagedItems,
-  assessPathSafety,
-  normalizeWinPathKey,
-} from "../lib/safety";
+import { isDescendantPath, normalizePathKey } from "../lib/path";
+import { analyzeStagedItems, assessPathSafety } from "../lib/safety";
 import { getActiveTab, useAppStore, type StagedCleanupItem } from "../store/appStore";
 import { NODE_FLAGS, type DeleteMode } from "../types/api";
 import { ConfirmDeleteModal } from "./ContextMenu";
@@ -49,6 +46,7 @@ export function decodeStagedDragPayload(raw: string): StagedCleanupItem[] {
 export function StagingCollector() {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
+  const platform = useAppStore((s) => s.platform);
   const activeTab = useAppStore(getActiveTab);
   const stagedItems = useAppStore((s) => s.stagedItems);
   const stagedExpanded = useAppStore((s) => s.stagedExpanded);
@@ -58,6 +56,15 @@ export function StagingCollector() {
   const setStagedExpanded = useAppStore((s) => s.setStagedExpanded);
   const setToastError = useAppStore((s) => s.setToastError);
   const setActiveOp = useAppStore((s) => s.setActiveOp);
+
+  const openLocationLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "collector.revealFinder")
+      : t(locale, "collector.openLocation");
+  const cloudBlockedLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "collector.cloudBlockedMacos")
+      : t(locale, "collector.cloudBlocked");
 
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -70,9 +77,11 @@ export function StagingCollector() {
     let locked = false;
     for (const item of stagedItems) {
       const tab = tabs.find((tb) => tb.scanId === item.scanId);
-      if (tab && (tab.mode === "ssh" || tab.isSsh)) {
+      const itemIsSsh =
+        item.isSsh ?? (tab ? tab.mode === "ssh" || tab.isSsh : false);
+      if (itemIsSsh) {
         ssh = true;
-        if (tab.sshReadOnly ?? true) {
+        if (tab ? (tab.sshReadOnly ?? true) : true) {
           locked = true;
         }
       }
@@ -137,7 +146,7 @@ export function StagingCollector() {
             mode,
           });
           for (const [errPath, msg] of res.report.errors) {
-            failedPaths.add(normalizeWinPathKey(errPath));
+            failedPaths.add(normalizePathKey(errPath));
             errors.push(`${errPath}: ${msg}`);
           }
 
@@ -156,9 +165,9 @@ export function StagingCollector() {
           if ((flags & NODE_FLAGS.CLOUD_OFFLINE) !== 0) {
             continue;
           }
-          const norm = normalizeWinPathKey(it.path);
+          const norm = normalizePathKey(it.path);
           const coveredParentFailed = Array.from(failedPaths).some(
-            (fp) => norm === fp || norm.startsWith(`${fp}\\`),
+            (fp) => norm === fp || isDescendantPath(fp, norm),
           );
           if (!coveredParentFailed) {
             unstageItem(it.path);
@@ -254,9 +263,12 @@ export function StagingCollector() {
           </div>
 
           {stagedItems.map((item) => {
-            const norm = normalizeWinPathKey(item.path);
+            const norm = normalizePathKey(item.path);
             const coveredBy = analysis.coveredByMap.get(norm);
             const isCloud = ((item.flags ?? 0) & NODE_FLAGS.CLOUD_OFFLINE) !== 0;
+            const itemTab = tabs.find((tb) => tb.scanId === item.scanId);
+            const isItemSsh =
+              item.isSsh ?? (itemTab ? itemTab.mode === "ssh" || itemTab.isSsh : true);
             const safety = assessPathSafety({
               name: item.name,
               path: item.path,
@@ -316,7 +328,7 @@ export function StagingCollector() {
                       )}
                       {isCloud && (
                         <span className="fluent-badge fluent-badge-warn">
-                          {t(locale, "collector.cloudBlocked")}
+                          {cloudBlockedLabel}
                         </span>
                       )}
                     </div>
@@ -340,13 +352,13 @@ export function StagingCollector() {
                   >
                     {formatBytes(item.bytes, unit)}
                   </span>
-                  {!item.path.startsWith("/") && (
+                  {!isItemSsh && (
                     <button
                       type="button"
                       className="fluent-btn fluent-btn-icon"
                       style={{ width: 22, height: 22 }}
-                      title={t(locale, "collector.openLocation")}
-                      aria-label={t(locale, "collector.openLocation")}
+                      title={openLocationLabel}
+                      aria-label={openLocationLabel}
                       onClick={() => {
                         if (isTauriRuntime()) {
                           void openExplorer(item.path);
@@ -445,7 +457,11 @@ export function StagingCollector() {
                   onClick={() => void runBatchDelete("recycleBin")}
                 >
                   <Trash2 size={12} />
-                  {t(locale, "collector.recycleAll", { count: analysis.deletableItems.length })}
+                  {t(
+                    locale,
+                    platform.trashName === "Trash" ? "collector.trashAll" : "collector.recycleAll",
+                    { count: analysis.deletableItems.length },
+                  )}
                 </button>
 
                 <span className="fluent-divider" style={{ height: 14 }} />

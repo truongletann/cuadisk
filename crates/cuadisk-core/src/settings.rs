@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(not(target_os = "macos"))]
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -38,14 +39,46 @@ impl Default for AppSettings {
 }
 
 pub fn is_portable_mode(exe_dir: &Path) -> bool {
-    exe_dir.join(PORTABLE_MARKER_FILE).exists()
+    #[cfg(target_os = "macos")]
+    {
+        let _ = exe_dir;
+        crate::platform::macos::settings::is_portable_mode()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        exe_dir.join(PORTABLE_MARKER_FILE).exists()
+    }
 }
 
 pub fn resolve_settings_path(exe_dir: &Path) -> PathBuf {
-    let appdata = std::env::var_os("APPDATA");
-    resolve_settings_path_with_appdata(exe_dir, appdata.as_deref())
+    #[cfg(target_os = "macos")]
+    {
+        let _ = exe_dir;
+        crate::platform::macos::settings::resolve_settings_path()
+    }
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var_os("APPDATA");
+        resolve_settings_path_with_appdata(exe_dir, appdata.as_deref())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if is_portable_mode(exe_dir) {
+            return exe_dir.join(SETTINGS_FILE_NAME);
+        }
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg)
+                    .join(crate::APP_NAME)
+                    .join(SETTINGS_FILE_NAME);
+            }
+        }
+        let appdata = std::env::var_os("APPDATA");
+        resolve_settings_path_with_appdata(exe_dir, appdata.as_deref())
+    }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn resolve_settings_path_with_appdata(exe_dir: &Path, appdata: Option<&OsStr>) -> PathBuf {
     if is_portable_mode(exe_dir) {
         return exe_dir.join(SETTINGS_FILE_NAME);
@@ -89,19 +122,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!is_portable_mode(tmp.path()));
 
-        let appdata_path = resolve_settings_path(tmp.path());
-        if std::env::var_os("APPDATA").is_some_and(|v| !v.is_empty()) {
-            assert!(!appdata_path.starts_with(tmp.path()));
-            assert!(appdata_path.ends_with(Path::new("cuadisk").join("settings.json")));
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::write(tmp.path().join("cuadisk.portable"), b"").unwrap();
+            assert!(!is_portable_mode(tmp.path()));
+            let mac_path = resolve_settings_path(tmp.path());
+            assert!(!mac_path.starts_with(tmp.path()));
+            assert!(mac_path.ends_with(Path::new("cuadisk").join("settings.json")));
         }
 
-        let fallback = resolve_settings_path_with_appdata(tmp.path(), None);
-        assert_eq!(fallback, tmp.path().join("settings.json"));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let appdata_path = resolve_settings_path(tmp.path());
+            if std::env::var_os("APPDATA").is_some_and(|v| !v.is_empty()) {
+                assert!(!appdata_path.starts_with(tmp.path()));
+                assert!(appdata_path.ends_with(Path::new("cuadisk").join("settings.json")));
+            }
 
-        std::fs::write(tmp.path().join("cuadisk.portable"), b"").unwrap();
-        assert!(is_portable_mode(tmp.path()));
-        let portable_path = resolve_settings_path(tmp.path());
-        assert_eq!(portable_path, tmp.path().join("settings.json"));
+            let fallback = resolve_settings_path_with_appdata(tmp.path(), None);
+            assert_eq!(fallback, tmp.path().join("settings.json"));
+
+            std::fs::write(tmp.path().join("cuadisk.portable"), b"").unwrap();
+            assert!(is_portable_mode(tmp.path()));
+            let portable_path = resolve_settings_path(tmp.path());
+            assert_eq!(portable_path, tmp.path().join("settings.json"));
+        }
     }
 
     #[test]

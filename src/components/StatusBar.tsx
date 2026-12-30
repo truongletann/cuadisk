@@ -36,7 +36,7 @@ export function StatusBar({ onClearFilter }: StatusBarProps) {
         <span style={{ color: "var(--text-muted)" }}>{t(locale, "status.engine")}:</span>
         <span
           className={
-            activeTab?.mode === "ntfsMft"
+            activeTab?.mode === "ntfsMft" || activeTab?.mode === "apfs"
               ? "fluent-badge fluent-badge-accent"
               : "fluent-badge"
           }

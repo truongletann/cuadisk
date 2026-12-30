@@ -392,7 +392,7 @@ pub(crate) fn walk_targets(
     Ok(store)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub(crate) fn walk_targets(
     _opts: &ScanOptions,
     _cancel: &ScanCancelToken,
@@ -684,14 +684,22 @@ fn wide_cstr_slice(buf: &[u16]) -> &[u16] {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::path::Path;
+    #[cfg(windows)]
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(windows)]
     use std::sync::Arc;
 
     use super::*;
-    use crate::scanner::{scan_targets, to_extended_path};
-    use crate::{CoreError, NodeFlags, ScanMode};
+    use crate::scanner::scan_targets;
+    #[cfg(windows)]
+    use crate::scanner::to_extended_path;
+    #[cfg(windows)]
+    use crate::NodeFlags;
+    use crate::{CoreError, ScanMode};
 
+    #[cfg(windows)]
     fn create_test_junction(link: &Path, target: &Path) {
         let output = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -707,6 +715,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn walker_handles_long_unicode_paths_excludes_and_does_not_recurse_junctions() {
         let tmp = tempfile::tempdir().unwrap();

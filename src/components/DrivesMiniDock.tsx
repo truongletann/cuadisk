@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronUp, HardDrive } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { t } from "../lib/i18n";
+import { normalizePathKey } from "../lib/path";
 import { useAppStore } from "../store/appStore";
 
 export interface DrivesMiniDockProps {
@@ -26,8 +27,8 @@ export function DrivesMiniDock({ onSelectDrive }: DrivesMiniDockProps) {
     return null;
   }
 
-  const activeRoot =
-    tabs.find((tb) => tb.id === activeTabId)?.rootPath?.replace(/\\+$/, "").toLowerCase() ?? "";
+  const activeTabRoot = tabs.find((tb) => tb.id === activeTabId)?.rootPath ?? "";
+  const activeRoot = activeTabRoot ? normalizePathKey(activeTabRoot) : "";
 
   return (
     <section
@@ -74,7 +75,7 @@ export function DrivesMiniDock({ onSelectDrive }: DrivesMiniDockProps) {
                   ? Math.min(100, Math.max(0, (drive.freeBytes / drive.totalBytes) * 100))
                   : 0;
               const isCurrent =
-                activeRoot === drive.root.replace(/\\+$/, "").toLowerCase();
+                activeRoot !== "" && activeRoot === normalizePathKey(drive.root);
               const level = freeBarLevel(freePct);
 
               return (

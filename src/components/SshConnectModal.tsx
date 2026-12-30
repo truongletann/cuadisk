@@ -153,6 +153,8 @@ export function parseSshCommandInput(raw: string): {
 
 export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
+  const isPosixHost = platform.pathSeparator === "/";
   const titleId = useId();
   const quickId = useId();
   const hostId = useId();
@@ -375,18 +377,25 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
         style={{ width: 540, maxWidth: "calc(100vw - 32px)" }}
       >
         <div
-          className="flex items-center justify-between gap-2 px-4 py-3"
+          className="flex items-start justify-between gap-2 px-4 py-3"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <div className="flex items-center gap-2">
-            <Server size={15} style={{ color: "var(--accent-text)" }} />
-            <h2 id={titleId} className="m-0 text-[13.5px] font-semibold">
-              {t(locale, "ssh.modalTitle")}
-            </h2>
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Server size={15} style={{ color: "var(--accent-text)", flexShrink: 0 }} />
+              <h2 id={titleId} className="m-0 text-[13.5px] font-semibold">
+                {t(locale, "ssh.modalTitle")}
+              </h2>
+            </div>
+            <p className="m-0 text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {platform.os !== "windows"
+                ? t(locale, "ssh.modalSubtitlePosix")
+                : t(locale, "ssh.modalSubtitle")}
+            </p>
           </div>
           <button
             type="button"
-            className="fluent-tab-close"
+            className="fluent-tab-close shrink-0"
             aria-label={t(locale, "settings.close")}
             onClick={onClose}
           >
@@ -540,7 +549,11 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
               type="text"
               className="fluent-input"
               style={{ paddingLeft: 9, fontFamily: "var(--font-mono)" }}
-              placeholder={t(locale, "ssh.quickCommandPlaceholder")}
+              placeholder={
+                isPosixHost
+                  ? t(locale, "ssh.quickCommandPlaceholderPosix")
+                  : t(locale, "ssh.quickCommandPlaceholder")
+              }
               value={quickInput}
               onChange={(e) => handleQuickInputChange(e.target.value)}
             />
@@ -638,7 +651,11 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
                     type="text"
                     className="fluent-input flex-1"
                     style={{ paddingLeft: 8, fontFamily: "var(--font-mono)" }}
-                    placeholder={t(locale, "ssh.identityPlaceholder")}
+                    placeholder={
+                      isPosixHost
+                        ? t(locale, "ssh.identityPlaceholderPosix")
+                        : t(locale, "ssh.identityPlaceholder")
+                    }
                     value={identityFile}
                     onChange={(e) => {
                       const nextKey = e.target.value;

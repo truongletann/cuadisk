@@ -8,6 +8,7 @@ pub mod export;
 pub mod file_ops;
 pub mod filter;
 pub mod owners;
+pub mod platform;
 pub mod query;
 pub mod scanner;
 pub mod settings;
@@ -16,8 +17,10 @@ pub mod store;
 pub mod sweeper;
 
 pub use bloat::{
-    inspect_bloat_from_cache, inspect_bloat_layout, inspect_windows_bloat,
-    snapshot_bloat_from_store, BloatAction, BloatItemDto, BloatRoots, StoreBloatCache,
+    inspect_bloat_from_cache, inspect_bloat_layout, inspect_system_bloat,
+    inspect_system_bloat_from_cache, inspect_windows_bloat, snapshot_bloat_from_store,
+    snapshot_system_bloat_from_store, BloatAction, BloatItemDto, BloatRoots, StoreBloatCache,
+    SystemBloatCache,
 };
 pub use drives::{list_drives, DriveInfo};
 pub use duplicates::{
@@ -38,6 +41,10 @@ pub use filter::{DateField, FilterOverlay, FilterSpec};
 pub use owners::{
     collect_owner_candidates, scan_owners, scan_owners_from_candidates, OwnerBucketDto,
     OwnerCandidate, OwnerProgress,
+};
+pub use platform::{
+    check_disk_access, current_platform_capabilities, open_disk_access_settings, DedupStrategy,
+    DiskAccessStatus, ElevationModel, PlatformCapabilities, PlatformOs, TitlebarStyle,
 };
 pub use query::{
     classify_extension, classify_extension_with_overrides, compute_charts, compute_treemap,

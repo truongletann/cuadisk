@@ -68,6 +68,7 @@ interface ProjectGroup {
 
 export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const sizeMode = useAppStore((s) => s.sizeMode);
   const unit = useAppStore((s) => s.unit);
   const tabMeta = useAppStore((s) => s.tabs.find((tab) => tab.id === tabId) ?? null);
@@ -75,6 +76,14 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
   const isSshTab = Boolean(tabMeta && (tabMeta.mode === "ssh" || tabMeta.isSsh));
   const isSshLocked = isSshTab && Boolean(tabMeta?.sshReadOnly ?? true);
   const isSnapshotTab = Boolean(tabMeta?.isSnapshot);
+  const trashLabel =
+    platform.trashName === "Trash"
+      ? t(locale, "ctx.moveToTrash")
+      : t(locale, "ctx.recycleBin");
+  const openFileManagerLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "ctx.revealFinder")
+      : t(locale, "ctx.openExplorer");
 
   const [minStaleDays, setMinStaleDays] = useState(0);
   const [category, setCategory] = useState<CategoryKey>("all");
@@ -385,7 +394,7 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
               onClick={() => void runDelete(selectedItems, "recycleBin")}
             >
               <Trash2 size={11} />
-              {t(locale, "ctx.recycleBin")}
+              {trashLabel}
             </button>
           )}
           <button
@@ -487,8 +496,8 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
                             type="button"
                             className="fluent-btn fluent-btn-icon"
                             style={{ width: 22, height: 22 }}
-                            title={t(locale, "ctx.openExplorer")}
-                            aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
+                            title={openFileManagerLabel}
+                            aria-label={`${openFileManagerLabel} ${item.artifactPath}`}
                             onClick={() => {
                               openExplorer(item.artifactPath).catch((err) => {
                                 useAppStore.getState().setToastError(String(err));
@@ -576,8 +585,8 @@ export function DevSweeperTab({ tabId, scanId, scopeNodeId }: DevSweeperTabProps
                             type="button"
                             className="fluent-btn fluent-btn-icon"
                             style={{ width: 22, height: 22 }}
-                            title={t(locale, "ctx.openExplorer")}
-                            aria-label={`${t(locale, "ctx.openExplorer")} ${item.artifactPath}`}
+                            title={openFileManagerLabel}
+                            aria-label={`${openFileManagerLabel} ${item.artifactPath}`}
                             onClick={() => {
                               openExplorer(item.artifactPath).catch((err) => {
                                 useAppStore.getState().setToastError(String(err));

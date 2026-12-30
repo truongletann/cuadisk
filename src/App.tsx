@@ -29,14 +29,23 @@ import { StagingCollector } from "./components/StagingCollector";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { isFilterSpecEmpty } from "./lib/filter";
-import { formatBytes, formatCount, formatDuration, formatScanMode } from "./lib/format";
+import {
+  computeStorageTotals,
+  deduplicateStoragePools,
+  formatBytes,
+  formatCount,
+  formatDuration,
+  formatScanMode,
+} from "./lib/format";
 import { t } from "./lib/i18n";
 import {
   cancelScan,
+  checkDiskAccess,
   clearTreeFilter,
   closeScan,
   getDrives,
   getInitialTargets,
+  getPlatformCapabilities,
   importCsvScan,
   isElevated as fetchIsElevated,
   isTauriRuntime,
@@ -45,6 +54,7 @@ import {
   onScanComplete,
   onScanError,
   onScanProgress,
+  openDiskAccessSettings,
   openSnapshotTab,
   pickFolder,
   pickOpenFile,
@@ -55,6 +65,7 @@ import {
   startSshScan,
   syncAutoBaseline,
 } from "./lib/ipc";
+import { normalizePathKey } from "./lib/path";
 import { getActiveTab, useAppStore } from "./store/appStore";
 import type { FilterSpec, SshTargetConfig } from "./types/api";
 
@@ -68,6 +79,15 @@ function capacityLevel(percentUsed: number): "ok" | "warn" | "danger" {
   return "ok";
 }
 
+function optionalIpc<T extends (...args: never[]) => unknown>(getter: () => T): T | null {
+  try {
+    const fn = getter();
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const theme = useAppStore((s) => s.theme);
   const density = useAppStore((s) => s.density);
@@ -75,6 +95,8 @@ export default function App() {
   const treemapDockOpen = useAppStore((s) => s.treemapDockOpen);
   const activeView = useAppStore((s) => s.activeView);
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
+  const diskAccess = useAppStore((s) => s.diskAccess);
   const drives = useAppStore((s) => s.drives);
   const isElevated = useAppStore((s) => s.isElevated);
   const selectedTargets = useAppStore((s) => s.selectedTargets);
@@ -83,22 +105,17 @@ export default function App() {
   const setToastError = useAppStore((s) => s.setToastError);
   const activeTab = useAppStore(getActiveTab);
 
-  const storageTotals = useMemo(() => {
-    let total = 0;
-    let free = 0;
-    for (const d of drives) {
-      total += Math.max(0, d.totalBytes);
-      free += Math.max(0, d.freeBytes);
-    }
-    const used = Math.max(0, total - free);
-    const usedPct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
-    return { total, free, used, usedPct };
-  }, [drives]);
+  const isMac = platform.os === "macos";
+  const isMacShortcuts = platform.shortcutModifier === "⌘";
+  const fdaGranted = diskAccess ? diskAccess.granted : isElevated;
+
+  const storageTotals = useMemo(() => computeStorageTotals(drives), [drives]);
 
   const [dropdownOpenSignal, setDropdownOpenSignal] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sshModalOpen, setSshModalOpen] = useState(false);
   const [aboutModalTab, setAboutModalTab] = useState<AboutModalTab | null>(null);
+  const [dismissedFdaScanId, setDismissedFdaScanId] = useState<string | null>(null);
   const [leftPaneWidth, setLeftPaneWidth] = useState(DEFAULT_LEFT_PANE_PX);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -123,13 +140,49 @@ export default function App() {
 
     const store = useAppStore.getState();
 
-    fetchIsElevated()
-      .then((elevated) => {
-        if (!disposed) store.setIsElevated(elevated);
-      })
-      .catch(() => {
-        // Ignore non-fatal elevation query failure during startup
-      });
+    const fetchPlatform = optionalIpc(() => getPlatformCapabilities);
+    if (fetchPlatform) {
+      fetchPlatform()
+        .then((caps) => {
+          if (!disposed) useAppStore.getState().setPlatform(caps);
+        })
+        .catch(() => {
+          // Ignore non-fatal platform capabilities failure during startup
+        });
+    }
+
+    const fetchDiskAccess = optionalIpc(() => checkDiskAccess);
+    const fetchElevated = optionalIpc(() => fetchIsElevated);
+
+    if (fetchDiskAccess) {
+      fetchDiskAccess()
+        .then((access) => {
+          if (!disposed) {
+            const live = useAppStore.getState();
+            live.setDiskAccess(access);
+            live.setIsElevated(access.granted);
+          }
+        })
+        .catch(() => {
+          if (!disposed && fetchElevated) {
+            fetchElevated()
+              .then((elevated) => {
+                if (!disposed) useAppStore.getState().setIsElevated(elevated);
+              })
+              .catch(() => {
+                // Ignore non-fatal elevation query failure during startup
+              });
+          }
+        });
+    } else if (fetchElevated) {
+      fetchElevated()
+        .then((elevated) => {
+          if (!disposed) useAppStore.getState().setIsElevated(elevated);
+        })
+        .catch(() => {
+          // Ignore non-fatal elevation query failure during startup
+        });
+    }
 
     getDrives()
       .then((list) => {
@@ -353,6 +406,33 @@ export default function App() {
     }
   }, [locale]);
 
+  const handleOpenDiskAccess = useCallback(async () => {
+    const openSettings = optionalIpc(() => openDiskAccessSettings);
+    if (!openSettings) return;
+    try {
+      await openSettings();
+    } catch (err) {
+      if (isTauriRuntime()) {
+        useAppStore
+          .getState()
+          .setToastError(`${t(locale, "fda.openSettingsFailed")}: ${String(err)}`);
+      }
+    }
+  }, [locale]);
+
+  const handleRecheckDiskAccess = useCallback(async () => {
+    const fetchDiskAccess = optionalIpc(() => checkDiskAccess);
+    if (!fetchDiskAccess) return;
+    try {
+      const access = await fetchDiskAccess();
+      const live = useAppStore.getState();
+      live.setDiskAccess(access);
+      live.setIsElevated(access.granted);
+    } catch {
+      // Non-fatal FDA recheck failure
+    }
+  }, []);
+
   const handleClearFilter = useCallback(async (scanId: string) => {
     if (!isTauriRuntime()) return;
     try {
@@ -426,7 +506,10 @@ export default function App() {
         }
         return;
       }
-      if (e.altKey && e.key === "ArrowUp" && !e.ctrlKey && !e.metaKey) {
+      if (
+        ((e.altKey && !e.ctrlKey && !e.metaKey) || (e.metaKey && !e.ctrlKey && !e.altKey)) &&
+        e.key === "ArrowUp"
+      ) {
         const tab = getActiveTab(useAppStore.getState());
         const rootId = tab?.summary?.rootId ?? 0;
         if (tab && tab.status === "ready" && tab.activeScopeId !== rootId) {
@@ -437,11 +520,8 @@ export default function App() {
         return;
       }
       if (
-        e.key === "F5" &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey
+        (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r" && !e.altKey && !e.shiftKey)
       ) {
         e.preventDefault();
         const tab = getActiveTab(useAppStore.getState());
@@ -454,6 +534,19 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleRescan]);
 
+  const activeAccessDenied =
+    activeTab?.summary?.accessDeniedCount ?? activeTab?.progress?.accessDeniedCount ?? 0;
+  const showFdaBanner = Boolean(
+    activeTab &&
+      platform.elevationModel === "fullDiskAccess" &&
+      !fdaGranted &&
+      activeAccessDenied > 0 &&
+      !activeTab.isSsh &&
+      activeTab.mode !== "ssh" &&
+      !activeTab.isSnapshot &&
+      dismissedFdaScanId !== activeTab.scanId,
+  );
+
   return (
     <div className="fluent-shell">
       <Toolbar
@@ -462,6 +555,8 @@ export default function App() {
         onRescan={(scanId) => void handleRescan(scanId)}
         onPickFolder={() => void handlePickFolder()}
         onRelaunchAdmin={() => void handleRelaunchAdmin()}
+        onOpenDiskAccessSettings={() => void handleOpenDiskAccess()}
+        onRecheckDiskAccess={() => void handleRecheckDiskAccess()}
         onApplyFilter={(scanId, spec) => void handleApplyFilter(scanId, spec)}
         onClearFilter={(scanId) => void handleClearFilter(scanId)}
         onSshClick={() => setSshModalOpen(true)}
@@ -520,25 +615,58 @@ export default function App() {
                   <div className="min-w-0">
                     <div className="flex items-center gap-2.5 flex-wrap">
                       <h1 className="home-title">cuadisk</h1>
-                      {isElevated ? (
-                        <span className="home-status-pill" data-state="ok">
-                          <ShieldCheck size={12} />
-                          {t(locale, "overview.adminReady")}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="home-status-pill"
-                          data-state="warn"
-                          onClick={() => void handleRelaunchAdmin()}
-                          title={t(locale, "action.relaunchAdmin")}
-                        >
-                          <ShieldAlert size={12} />
-                          {t(locale, "overview.elevateCta")}
-                        </button>
-                      )}
+                      {platform.elevationModel === "uacAdmin" ? (
+                        isElevated ? (
+                          <span className="home-status-pill" data-state="ok">
+                            <ShieldCheck size={12} />
+                            {t(locale, "overview.adminReady")}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="home-status-pill"
+                            data-state="warn"
+                            onClick={() => void handleRelaunchAdmin()}
+                            title={t(locale, "action.relaunchAdmin")}
+                          >
+                            <ShieldAlert size={12} />
+                            {t(locale, "overview.elevateCta")}
+                          </button>
+                        )
+                      ) : platform.elevationModel === "fullDiskAccess" ? (
+                        fdaGranted ? (
+                          <span className="home-status-pill" data-state="ok">
+                            <ShieldCheck size={12} />
+                            {t(locale, "fda.ready")}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              className="home-status-pill"
+                              data-state="warn"
+                              onClick={() => void handleOpenDiskAccess()}
+                              title={t(locale, "fda.grantCta")}
+                            >
+                              <ShieldAlert size={12} />
+                              {t(locale, "fda.grantCta")}
+                            </button>
+                            <button
+                              type="button"
+                              className="fluent-btn"
+                              style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                              onClick={() => void handleRecheckDiskAccess()}
+                            >
+                              <RotateCw size={11} />
+                              {t(locale, "fda.recheck")}
+                            </button>
+                          </span>
+                        )
+                      ) : null}
                     </div>
-                    <p className="home-subtitle">{t(locale, "overview.subtitle")}</p>
+                    <p className="home-subtitle">
+                      {isMac ? t(locale, "overview.subtitleMacos") : t(locale, "overview.subtitle")}
+                    </p>
                   </div>
                 </div>
 
@@ -734,7 +862,7 @@ export default function App() {
                       const circumference = 2 * Math.PI * radius;
                       const drivePalette = ["#2563eb", "#06b6d4", "#10b981", "#f59e0b", "#8b5cf6"];
                       let offsetAcc = 0;
-                      const segments = drives.map((d, idx) => {
+                      const segments = deduplicateStoragePools(drives).map((d, idx) => {
                         const used = Math.max(0, d.totalBytes - d.freeBytes);
                         const frac = storageTotals.total > 0 ? used / storageTotals.total : 0;
                         const length = Math.max(0, frac * circumference);
@@ -913,9 +1041,13 @@ export default function App() {
                           <HardDriveDownload size={16} />
                         </span>
                         <div className="min-w-0">
-                          <div className="font-semibold text-[13px]">{t(locale, "tab.windowsBloat")}</div>
+                          <div className="font-semibold text-[13px]">
+                            {isMac ? t(locale, "tab.systemBloat") : t(locale, "tab.windowsBloat")}
+                          </div>
                           <p className="m-0 mt-0.5 text-[11.5px] truncate" style={{ color: "var(--text-secondary)" }}>
-                            {t(locale, "overview.tool.bloatDesc")}
+                            {isMac
+                              ? t(locale, "overview.tool.bloatDescMacos")
+                              : t(locale, "overview.tool.bloatDesc")}
                           </p>
                         </div>
                       </div>
@@ -955,7 +1087,9 @@ export default function App() {
                         <div className="min-w-0">
                           <div className="font-semibold text-[13px]">{t(locale, "tab.duplicates")}</div>
                           <p className="m-0 mt-0.5 text-[11.5px] truncate" style={{ color: "var(--text-secondary)" }}>
-                            {t(locale, "overview.tool.duplicatesDesc")}
+                            {platform.dedupStrategy === "apfsClone"
+                              ? t(locale, "overview.tool.duplicatesDescMacos")
+                              : t(locale, "overview.tool.duplicatesDesc")}
                           </p>
                         </div>
                       </div>
@@ -996,22 +1130,26 @@ export default function App() {
                     >
                       <div className="overview-shortcut-row">
                         <span className="truncate">{t(locale, "overview.shortcut.filter")}</span>
-                        <kbd className="fluent-kbd">Ctrl+F</kbd>
+                        <kbd className="fluent-kbd">{isMacShortcuts ? "⌘F" : "Ctrl+F"}</kbd>
                       </div>
                       <div className="overview-shortcut-row">
                         <span className="truncate">{t(locale, "overview.shortcut.upParent")}</span>
-                        <kbd className="fluent-kbd">Alt+↑</kbd>
+                        <kbd className="fluent-kbd">{isMacShortcuts ? "⌘↑" : "Alt+↑"}</kbd>
                       </div>
                       <div className="overview-shortcut-row">
                         <span className="truncate">{t(locale, "overview.shortcut.rescan")}</span>
-                        <kbd className="fluent-kbd">F5</kbd>
+                        <kbd className="fluent-kbd">{isMacShortcuts ? "⌘R" : "F5"}</kbd>
                       </div>
                       <div className="overview-shortcut-row">
                         <span className="truncate">{t(locale, "overview.shortcut.settings")}</span>
-                        <kbd className="fluent-kbd">Ctrl+,</kbd>
+                        <kbd className="fluent-kbd">{isMacShortcuts ? "⌘," : "Ctrl+,"}</kbd>
                       </div>
                       <div className="overview-shortcut-row">
-                        <span className="truncate">{t(locale, "overview.shortcut.recycle")}</span>
+                        <span className="truncate">
+                          {platform.trashName === "Trash"
+                            ? t(locale, "overview.shortcut.trash")
+                            : t(locale, "overview.shortcut.recycle")}
+                        </span>
                         <kbd className="fluent-kbd">Del</kbd>
                       </div>
                       <div className="overview-shortcut-row">
@@ -1169,6 +1307,50 @@ export default function App() {
         ) : (
           <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
             <h1 className="sr-only">cuadisk</h1>
+            {showFdaBanner && (
+              <div
+                role="status"
+                aria-label={t(locale, "fda.ready")}
+                className="macos-fda-banner"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldAlert size={13} className="shrink-0" />
+                  <span className="truncate">
+                    {t(locale, "fda.accessDeniedTip", {
+                      count: formatCount(activeAccessDenied),
+                    })}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    className="fluent-btn fluent-btn-warn"
+                    style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                    onClick={() => void handleOpenDiskAccess()}
+                  >
+                    {t(locale, "fda.grantCta")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fluent-btn"
+                    style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                    onClick={() => void handleRecheckDiskAccess()}
+                  >
+                    <RotateCw size={11} />
+                    {t(locale, "fda.recheck")}
+                  </button>
+                  <button
+                    type="button"
+                    className="fluent-tab-close"
+                    style={{ color: "inherit" }}
+                    aria-label="Dismiss Full Disk Access notice"
+                    onClick={() => setDismissedFdaScanId(activeTab.scanId)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
             <ScopeBar tab={activeTab} />
 
             <div ref={splitContainerRef} className="fluent-split">
@@ -1195,8 +1377,7 @@ export default function App() {
                           !tb.isSnapshot &&
                           !tb.isSsh &&
                           tb.mode !== "ssh" &&
-                          tb.rootPath.replace(/\\+$/, "").toLowerCase() ===
-                            root.replace(/\\+$/, "").toLowerCase(),
+                          normalizePathKey(tb.rootPath) === normalizePathKey(root),
                       );
                     if (existing) {
                       useAppStore.getState().setActiveTab(existing.id);

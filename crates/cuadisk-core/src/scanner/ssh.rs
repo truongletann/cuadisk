@@ -778,6 +778,7 @@ printf 'usercache\\t~/.cache\\t%s\\n' \"$(du_b \"$HOME/.cache\")\"";
             title: title.to_owned(),
             path: path.to_owned(),
             bytes,
+            size_label: None,
             explanation_key: explanation_key.to_owned(),
             safe_action: BloatAction::CopyCommand(cleanup_cmd.to_owned()),
         });
@@ -814,11 +815,16 @@ pub fn open_ssh_terminal(raw_cfg: &SshTargetConfig, remote_dir: &str) -> CoreRes
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::file_ops::open_ssh_terminal_macos(&ssh_args)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = ssh_args;
         Err(CoreError::Other(
-            "open_ssh_terminal is only supported on Windows".into(),
+            "open_ssh_terminal is only supported on Windows and macOS".into(),
         ))
     }
 }

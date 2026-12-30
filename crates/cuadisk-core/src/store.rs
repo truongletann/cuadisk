@@ -14,6 +14,8 @@ pub enum ScanMode {
     Combined,
     ImportedCsv,
     Ssh,
+    Apfs,
+    Posix,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -430,18 +432,24 @@ impl ScanStore {
             cur = self.nodes[cur.index()].parent;
         }
         parts.reverse();
-        let (base, rest) = if self.scan_mode == ScanMode::Combined {
+        let (raw_base, base, rest) = if self.scan_mode == ScanMode::Combined {
             let Some((first, tail)) = parts.split_first() else {
                 return self.root_path.clone();
             };
             if tail.is_empty() {
                 return (*first).to_owned();
             }
-            (first.trim_end_matches(['\\', '/']), tail)
+            (*first, first.trim_end_matches(['\\', '/']), tail)
         } else {
-            (self.root_path.trim_end_matches(['\\', '/']), parts.as_slice())
+            (
+                self.root_path.as_str(),
+                self.root_path.trim_end_matches(['\\', '/']),
+                parts.as_slice(),
+            )
         };
-        let sep = if self.scan_mode == ScanMode::Ssh {
+        let sep = if matches!(self.scan_mode, ScanMode::Ssh | ScanMode::Apfs | ScanMode::Posix)
+            || raw_base.starts_with('/')
+        {
             '/'
         } else {
             '\\'
@@ -974,6 +982,51 @@ mod tests {
         assert_eq!(store.node_path(readme), "D:\\Projects\\README.md");
         assert_eq!(store.node_path(unc), "\\\\server\\share");
         assert_eq!(store.node_path(share_file), "\\\\server\\share\\data.bin");
+    }
+
+    #[test]
+    fn node_path_handles_posix_root_and_combined_and_cross_os_snapshots() {
+        let mut apfs = ScanStore::new("/", ScanMode::Apfs);
+        let users = apfs.add_node(apfs.root_id(), "Users", NodeFlags::DIR, 0, 0, 10, 10, 10, 1);
+        let alice = apfs.add_node(users, "alice", NodeFlags::DIR, 0, 0, 10, 10, 10, 2);
+        let doc = apfs.add_node(alice, "notes.md", NodeFlags::empty(), 42, 4096, 10, 10, 10, 3);
+        assert_eq!(apfs.node_path(apfs.root_id()), "/");
+        assert_eq!(apfs.node_path(users), "/Users");
+        assert_eq!(apfs.node_path(alice), "/Users/alice");
+        assert_eq!(apfs.node_path(doc), "/Users/alice/notes.md");
+
+        let mut posix = ScanStore::new("/var/log", ScanMode::Posix);
+        let sys = posix.add_node(posix.root_id(), "system.log", NodeFlags::empty(), 10, 4096, 1, 1, 1, 0);
+        assert_eq!(posix.node_path(posix.root_id()), "/var/log");
+        assert_eq!(posix.node_path(sys), "/var/log/system.log");
+
+        let mut combined = ScanStore::new("Combined", ScanMode::Combined);
+        let home = combined.add_node(combined.root_id(), "/Users/alice", NodeFlags::DIR, 0, 0, 1, 1, 1, 0);
+        let docs = combined.add_node(home, "Docs", NodeFlags::DIR, 0, 0, 1, 1, 1, 0);
+        let posix_root = combined.add_node(combined.root_id(), "/", NodeFlags::DIR, 0, 0, 1, 1, 1, 0);
+        let root_users = combined.add_node(posix_root, "Users", NodeFlags::DIR, 0, 0, 1, 1, 1, 0);
+        assert_eq!(combined.node_path(home), "/Users/alice");
+        assert_eq!(combined.node_path(docs), "/Users/alice/Docs");
+        assert_eq!(combined.node_path(posix_root), "/");
+        assert_eq!(combined.node_path(root_users), "/Users");
+
+        let mut win = ScanStore::new(r"C:\", ScanMode::NtfsMft);
+        let win_users = win.add_node(win.root_id(), "Users", NodeFlags::DIR, 0, 0, 1, 1, 1, 1);
+        assert_eq!(win.node_path(win.root_id()), r"C:\");
+        assert_eq!(win.node_path(win_users), r"C:\Users");
+
+        // Verify JSON camelCase serialization of new ScanMode variants
+        assert_eq!(serde_json::to_string(&ScanMode::Apfs).unwrap(), "\"apfs\"");
+        assert_eq!(serde_json::to_string(&ScanMode::Posix).unwrap(), "\"posix\"");
+
+        // Verify postcard discriminant indices preserve .cdsnap v1 compatibility
+        assert_eq!(postcard::to_stdvec(&ScanMode::NtfsMft).unwrap(), vec![0]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::Win32).unwrap(), vec![1]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::Combined).unwrap(), vec![2]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::ImportedCsv).unwrap(), vec![3]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::Ssh).unwrap(), vec![4]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::Apfs).unwrap(), vec![5]);
+        assert_eq!(postcard::to_stdvec(&ScanMode::Posix).unwrap(), vec![6]);
     }
 
     #[test]

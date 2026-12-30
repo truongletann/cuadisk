@@ -1,6 +1,7 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { formatBytes, formatCount } from "../lib/format";
+import { parentPath } from "../lib/path";
 import type { NodeRowDto, SizeMode, UnitMode } from "../types/api";
 
 export const ROW_HEIGHT = 26;
@@ -26,19 +27,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function getParentDir(rawPath: string): string {
-  const normalized = rawPath.replace(/\//g, "\\");
-  if (/^[a-zA-Z]:\\?$/.test(normalized)) {
-    return `${normalized[0].toUpperCase()}:\\`;
-  }
-  const trimmed = normalized.replace(/\\+$/, "");
-  const sep = trimmed.lastIndexOf("\\");
-  if (sep < 0) {
-    return trimmed;
-  }
-  if (sep === 2 && /^[a-zA-Z]:/.test(trimmed)) {
-    return `${trimmed.slice(0, 2)}\\`;
-  }
-  return trimmed.slice(0, sep);
+  return parentPath(rawPath);
 }
 
 export function observeViewportRect(

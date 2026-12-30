@@ -138,37 +138,8 @@ pub fn strip_extended_prefix(path: &str) -> String {
     }
 }
 
-fn is_drive_root_str(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
-}
-
 pub fn normalize_display_target(raw: &str) -> String {
-    let mut stripped = strip_extended_prefix(raw.trim()).replace('/', "\\");
-    while stripped.ends_with(r"\.") {
-        let new_len = stripped.len() - 2;
-        stripped.truncate(new_len);
-        while stripped.ends_with('\\') && !is_drive_root_str(&stripped) && stripped != r"\\" {
-            stripped.pop();
-        }
-        if stripped.len() == 2
-            && stripped.as_bytes()[0].is_ascii_alphabetic()
-            && stripped.as_bytes()[1] == b':'
-        {
-            break;
-        }
-    }
-    if stripped.len() == 2
-        && stripped.as_bytes()[0].is_ascii_alphabetic()
-        && stripped.as_bytes()[1] == b':'
-    {
-        return format!("{stripped}\\");
-    }
-    if is_drive_root_str(&stripped) {
-        stripped
-    } else {
-        stripped.trim_end_matches('\\').to_string()
-    }
+    crate::platform::path::normalize_display_target(raw)
 }
 
 pub fn scan_targets(
@@ -176,14 +147,30 @@ pub fn scan_targets(
     cancel: &ScanCancelToken,
     on_progress: impl Fn(ScanProgress) + Send + Sync,
 ) -> CoreResult<ScanStore> {
-    scan_targets_with(
-        opts,
-        is_drive_mft_eligible,
-        |letter| mft_reader::scan_ntfs_mft(letter, &opts.exclude_patterns, cancel, &on_progress),
-        || win32_walker::walk_targets(opts, cancel, &on_progress),
-    )
+    #[cfg(windows)]
+    {
+        scan_targets_with(
+            opts,
+            is_drive_mft_eligible,
+            |letter| mft_reader::scan_ntfs_mft(letter, &opts.exclude_patterns, cancel, &on_progress),
+            || win32_walker::walk_targets(opts, cancel, &on_progress),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::platform::posix_common::walk_posix_targets(opts, cancel, on_progress)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::scanner::scan_macos_targets(opts, cancel, on_progress)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        win32_walker::walk_targets(opts, cancel, on_progress)
+    }
 }
 
+#[cfg(any(windows, test))]
 fn single_local_drive_root(targets: &[String]) -> Option<char> {
     if targets.len() != 1 {
         return None;
@@ -197,6 +184,7 @@ fn single_local_drive_root(targets: &[String]) -> Option<char> {
     }
 }
 
+#[cfg(windows)]
 fn is_drive_mft_eligible(letter: char) -> bool {
     let target = format!("{letter}:\\");
     crate::drives::list_drives()
@@ -208,6 +196,7 @@ fn is_drive_mft_eligible(letter: char) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(windows, test))]
 fn scan_targets_with<FMft, FWin32>(
     opts: &ScanOptions,
     is_mft_eligible: impl Fn(char) -> bool,
@@ -236,6 +225,7 @@ where
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn to_extended_path_handles_local_unc_and_already_extended_paths() {
         assert_eq!(
@@ -282,6 +272,16 @@ mod tests {
         );
         assert!(actual_c_rel.to_string_lossy().starts_with(r"\\?\C:\"));
         assert!(actual_c_rel.to_string_lossy().ends_with(r"\foo\bar"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn to_extended_path_is_passthrough_on_unix() {
+        assert_eq!(
+            to_extended_path(Path::new("/Users/alice/Documents")),
+            PathBuf::from("/Users/alice/Documents")
+        );
+        assert_eq!(to_extended_path(Path::new("/")), PathBuf::from("/"));
     }
 
     #[test]

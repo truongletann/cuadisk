@@ -11,7 +11,13 @@ import {
 } from "lucide-react";
 import { formatBytes, formatCount } from "../../lib/format";
 import { t } from "../../lib/i18n";
-import { getWindowsBloat, launchWindowsTool, openExplorer } from "../../lib/ipc";
+import {
+  getSystemBloat,
+  getWindowsBloat,
+  launchSystemTool,
+  launchWindowsTool,
+  openExplorer,
+} from "../../lib/ipc";
 import { useAppStore } from "../../store/appStore";
 import type { BloatItemDto } from "../../types/api";
 
@@ -20,12 +26,23 @@ export interface WindowsBloatTabProps {
   scanId: string;
 }
 
+function optionalIpc<T extends (...args: never[]) => unknown>(getter: () => T): T | null {
+  try {
+    const fn = getter();
+    return typeof fn === "function" ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
 export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
+  const platform = useAppStore((s) => s.platform);
   const tab = useAppStore((s) => s.tabs.find((item) => item.id === tabId) ?? null);
   const dataVersion = tab?.dataVersion ?? 0;
   const isSshTab = Boolean(tab && (tab.mode === "ssh" || tab.isSsh));
+  const isMac = platform.os === "macos";
 
   const [items, setItems] = useState<BloatItemDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -46,7 +63,8 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
     const gen = ++fetchGenRef.current;
     setLoading(true);
     try {
-      const result = await getWindowsBloat(scanId || null);
+      const fetchFn = optionalIpc(() => getSystemBloat) ?? getWindowsBloat;
+      const result = await fetchFn(scanId || null);
       if (gen !== fetchGenRef.current) return;
       const sorted = [...result].sort((a, b) => b.bytes - a.bytes);
       setItems(sorted);
@@ -93,7 +111,8 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
       if (action.kind === "copyCommand") {
         void handleCopyCommand(item.id, action.value);
       } else if (action.kind === "launchTool") {
-        launchWindowsTool(action.value).catch((err) => {
+        const launchFn = optionalIpc(() => launchSystemTool) ?? launchWindowsTool;
+        launchFn(action.value).catch((err) => {
           useAppStore.getState().setToastError(String(err));
         });
       } else if (action.kind === "openPath") {
@@ -105,13 +124,28 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
     [handleCopyCommand],
   );
 
+  const headerBadgeLabel = isSshTab
+    ? t(locale, "bloat.linuxTitle")
+    : isMac
+      ? t(locale, "bloat.macosTitle")
+      : t(locale, "bloat.readonlyBadge");
+
+  const openPathLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "bloat.revealInFinder")
+      : t(locale, "bloat.openFolder");
+
+  const launchToolLabel = isMac
+    ? t(locale, "bloat.launchSystemTool")
+    : t(locale, "bloat.launchTool");
+
   return (
     <div className="flex flex-1 flex-col min-h-0 min-w-0">
       {/* Total bloat summary & read-only bar */}
       <div className="fluent-pane-bar" style={{ background: "var(--bg-toolbar)" }}>
         <span className="fluent-badge fluent-badge-accent shrink-0">
           <ShieldCheck size={11} />
-          {isSshTab ? t(locale, "bloat.linuxTitle") : t(locale, "bloat.readonlyBadge")}
+          {headerBadgeLabel}
         </span>
 
         <span
@@ -161,7 +195,7 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
               color: "var(--text-muted)",
             }}
           >
-            {t(locale, "bloat.empty")}
+            {isMac && !isSshTab ? t(locale, "bloat.emptyMacos") : t(locale, "bloat.empty")}
           </div>
         ) : (
           items.map((item) => {
@@ -187,7 +221,7 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
                     className="num text-[12px] font-semibold shrink-0"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    {formatBytes(item.bytes, unit)}
+                    {item.sizeLabel ?? formatBytes(item.bytes, unit)}
                   </span>
                 </div>
 
@@ -263,12 +297,12 @@ export function WindowsBloatTab({ tabId, scanId }: WindowsBloatTabProps) {
                       {item.safeAction.kind === "openPath" ? (
                         <>
                           <FolderOpen size={12} />
-                          {t(locale, "bloat.openFolder")}
+                          {openPathLabel}
                         </>
                       ) : item.safeAction.kind === "launchTool" ? (
                         <>
                           <ExternalLink size={12} />
-                          {t(locale, "bloat.launchTool")}
+                          {launchToolLabel}
                         </>
                       ) : isCopied ? (
                         <>

@@ -14,6 +14,7 @@ import type {
   DeleteMode,
   DeleteNodesResult,
   DevArtifactDto,
+  DiskAccessStatus,
   DriveInfo,
   DuplicateGroupDto,
   DuplicateProgressEvent,
@@ -27,6 +28,7 @@ import type {
   OwnerBucketDto,
   OwnerProgressEvent,
   PageResult,
+  PlatformCapabilities,
   ScanErrorEvent,
   ScanProgressEvent,
   ScanSummaryDto,
@@ -45,6 +47,18 @@ import type {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getPlatformCapabilities(): Promise<PlatformCapabilities> {
+  return invoke<PlatformCapabilities>("get_platform_capabilities");
+}
+
+export function checkDiskAccess(): Promise<DiskAccessStatus> {
+  return invoke<DiskAccessStatus>("check_disk_access");
+}
+
+export function openDiskAccessSettings(): Promise<void> {
+  return invoke<void>("open_disk_access_settings");
 }
 
 export function isElevated(): Promise<boolean> {
@@ -236,10 +250,20 @@ export function getDevSweeperItems(params: {
   return invoke<DevArtifactDto[]>("get_dev_sweeper_items", params);
 }
 
+export function getSystemBloat(scanId?: string | null): Promise<BloatItemDto[]> {
+  return invoke<BloatItemDto[]>("get_system_bloat", {
+    scanId: scanId ?? null,
+  });
+}
+
 export function getWindowsBloat(scanId?: string | null): Promise<BloatItemDto[]> {
   return invoke<BloatItemDto[]>("get_windows_bloat", {
     scanId: scanId ?? null,
   });
+}
+
+export function launchSystemTool(tool: string): Promise<void> {
+  return invoke<void>("launch_system_tool", { tool });
 }
 
 export function launchWindowsTool(tool: string): Promise<void> {

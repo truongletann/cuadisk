@@ -12,7 +12,7 @@ use cuadisk_core::{
 #[command(
     name = "cuadisk",
     version,
-    about = "Fast Windows disk analyzer & dev cleaner"
+    about = "Fast cross-platform disk analyzer & dev cleaner"
 )]
 pub struct CliArgs {
     /// Target drive(s) or folder(s) to scan on GUI launch

@@ -79,6 +79,7 @@ function AllCopiesWarningModal({
   onConfirm,
 }: AllCopiesWarningModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const titleId = useId();
   const cancelRef = useRef<HTMLButtonElement | null>(null);
 
@@ -101,7 +102,9 @@ function AllCopiesWarningModal({
   const modeLabel =
     mode === "permanent"
       ? t(locale, "dup.allCopiesModePermanent")
-      : t(locale, "dup.allCopiesModeRecycle");
+      : platform.trashName === "Trash"
+        ? t(locale, "dup.allCopiesModeTrash")
+        : t(locale, "dup.allCopiesModeRecycle");
 
   return (
     <div
@@ -193,6 +196,12 @@ function AllCopiesWarningModal({
 export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps) {
   const locale = useAppStore((s) => s.locale);
   const unit = useAppStore((s) => s.unit);
+  const platform = useAppStore((s) => s.platform);
+  const isApfsClone = platform.dedupStrategy === "apfsClone";
+  const openManagerLabel =
+    platform.fileManagerName === "Finder"
+      ? t(locale, "ctx.revealFinder")
+      : t(locale, "ctx.openExplorer");
   const isSshTab = useAppStore((s) => {
     const tb = s.tabs.find((tab) => tab.id === tabId);
     return Boolean(tb && (tb.mode === "ssh" || tb.isSsh));
@@ -498,11 +507,18 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       return;
     }
     if (summaryStats.fullySelectedGroups.length > 0) {
-      const msg = t(useAppStore.getState().locale, "dup.hardlinkBlockedAllGroups", {
-        groups: formatGroupNames(summaryStats.fullySelectedGroups),
-      });
+      const store = useAppStore.getState();
+      const msg = t(
+        store.locale,
+        store.platform.dedupStrategy === "apfsClone"
+          ? "dup.apfsCloneBlockedAllGroups"
+          : "dup.hardlinkBlockedAllGroups",
+        {
+          groups: formatGroupNames(summaryStats.fullySelectedGroups),
+        },
+      );
       setStatusNotice(msg);
-      useAppStore.getState().setToastError(msg);
+      store.setToastError(msg);
       return;
     }
     if (summaryStats.hardlinkGroups.length === 0) {
@@ -520,19 +536,31 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
 
       if (result.report.succeeded > 0) {
         setStatusNotice(
-          t(store.locale, "dup.hardlinkSuccess", {
-            count: formatCount(result.report.succeeded),
-            size: formatBytes(result.report.freedBytes, unit),
-          }),
+          t(
+            store.locale,
+            store.platform.dedupStrategy === "apfsClone"
+              ? "dup.apfsCloneSuccess"
+              : "dup.hardlinkSuccess",
+            {
+              count: formatCount(result.report.succeeded),
+              size: formatBytes(result.report.freedBytes, unit),
+            },
+          ),
         );
       }
       if (result.report.errors.length > 0) {
         const [firstPath, firstErr] = result.report.errors[0];
         store.setToastError(
-          t(store.locale, "dup.hardlinkPartialError", {
-            count: result.report.errors.length,
-            first: `${firstPath}: ${firstErr}`,
-          }),
+          t(
+            store.locale,
+            store.platform.dedupStrategy === "apfsClone"
+              ? "dup.apfsClonePartialError"
+              : "dup.hardlinkPartialError",
+            {
+              count: result.report.errors.length,
+              first: `${firstPath}: ${firstErr}`,
+            },
+          ),
         );
       }
       pruneRemovedNodes(result.dedupedNodeIds);
@@ -565,7 +593,9 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
         <CopyCheck size={22} style={{ color: "var(--text-muted)" }} />
         <div className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-          {t(locale, "ssh.localOnlyNotice")}
+          {platform.os === "windows"
+            ? t(locale, "ssh.localOnlyNotice")
+            : t(locale, "ssh.localOnlyNoticeGeneric")}
         </div>
       </div>
     );
@@ -733,7 +763,9 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
             onClick={() => requestDelete("recycleBin")}
           >
             <Trash2 size={11} />
-            {t(locale, "dup.actionRecycle")}
+            {platform.trashName === "Trash"
+              ? t(locale, "dup.actionTrash")
+              : t(locale, "dup.actionRecycle")}
           </button>
           <button
             type="button"
@@ -751,16 +783,24 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
             style={{ height: 22, fontSize: 11 }}
             title={
               summaryStats.fullySelectedGroups.length > 0
-                ? t(locale, "dup.hardlinkBlockedAllGroups", {
-                    groups: formatGroupNames(summaryStats.fullySelectedGroups),
-                  })
-                : t(locale, "dup.actionHardlink")
+                ? t(
+                    locale,
+                    isApfsClone
+                      ? "dup.apfsCloneBlockedAllGroups"
+                      : "dup.hardlinkBlockedAllGroups",
+                    {
+                      groups: formatGroupNames(summaryStats.fullySelectedGroups),
+                    },
+                  )
+                : isApfsClone
+                  ? t(locale, "dup.actionApfsCloneTooltip")
+                  : t(locale, "dup.actionHardlink")
             }
             disabled={summaryStats.selectedCount === 0 || busyOp || scanning}
             onClick={() => void handleHardlinkDedup()}
           >
             <Link2 size={11} />
-            {t(locale, "dup.actionHardlink")}
+            {isApfsClone ? t(locale, "dup.actionApfsClone") : t(locale, "dup.actionHardlink")}
           </button>
           <button
             type="button"
@@ -849,9 +889,15 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
         >
           <AlertTriangle size={12} style={{ flexShrink: 0 }} />
           <span>
-            {t(locale, "dup.hardlinkBlockedAllGroups", {
-              groups: formatGroupNames(summaryStats.fullySelectedGroups),
-            })}
+            {t(
+              locale,
+              isApfsClone
+                ? "dup.apfsCloneBlockedAllGroups"
+                : "dup.hardlinkBlockedAllGroups",
+              {
+                groups: formatGroupNames(summaryStats.fullySelectedGroups),
+              },
+            )}
           </span>
         </div>
       )}
@@ -956,8 +1002,8 @@ export function DuplicatesTab({ tabId, scanId, scopeNodeId }: DuplicatesTabProps
                           type="button"
                           className="fluent-btn fluent-btn-icon"
                           style={{ width: 22, height: 22 }}
-                          title={t(locale, "ctx.openExplorer")}
-                          aria-label={`${t(locale, "ctx.openExplorer")} ${path}`}
+                          title={openManagerLabel}
+                          aria-label={`${openManagerLabel} ${path}`}
                           onClick={() => {
                             openExplorer(path).catch((err) => {
                               useAppStore.getState().setToastError(String(err));
