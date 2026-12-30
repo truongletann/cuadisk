@@ -15,8 +15,63 @@ permissions:
   contents: write
 
 jobs:
+  create-release:
+    name: Prepare GitHub Draft Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.prepare.outputs.release_id }}
+
+    steps:
+      - name: Resolve or create draft release
+        id: prepare
+        uses: actions/github-script@v7
+        env:
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+        with:
+          script: |
+            const tagName = context.ref.startsWith("refs/tags/")
+              ? context.ref.slice("refs/tags/".length)
+              : (process.env.INPUT_TAG_NAME || "").trim();
+
+            if (!tagName) {
+              core.info("No release tag specified; running in artifact-only build mode.");
+              core.setOutput("release_id", "");
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+
+            const existing = releases.find((r) => r.tag_name === tagName);
+            if (existing) {
+              core.info(`Reusing existing release #${existing.id} for tag ${tagName}.`);
+              core.setOutput("release_id", String(existing.id));
+              return;
+            }
+
+            const created = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tagName,
+              target_commitish: context.sha,
+              name: `cuadisk ${tagName}`,
+              body: "Download the Windows installer or macOS `.dmg` (Apple Silicon or Intel) from the assets below.",
+              draft: true,
+              prerelease: false,
+            });
+
+            core.info(`Created draft release #${created.data.id} for tag ${tagName}.`);
+            core.setOutput("release_id", String(created.data.id));
+
   build-windows:
     name: Build Windows (x86_64)
+    needs: create-release
     runs-on: windows-latest
 
     steps:
@@ -45,11 +100,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}
-          releaseName: "cuadisk ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}"
-          releaseBody: "Download the Windows installer or macOS `.dmg` (Apple Silicon or Intel) from the assets below."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           args: "--config src-tauri/tauri.windows.conf.json"
 
       - name: Upload Windows build artifacts
@@ -63,6 +114,7 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.target }})
+    needs: create-release
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -106,11 +158,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}
-          releaseName: "cuadisk ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name }}"
-          releaseBody: "Download the Windows installer or macOS `.dmg` (Apple Silicon or Intel) from the assets below."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           args: "--config src-tauri/tauri.macos.conf.json --target ${{ matrix.target }}"
 
       - name: Upload macOS DMG artifact (${{ matrix.target }})
