@@ -147,16 +147,54 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Export optional Apple signing env
+        shell: bash
+        env:
+          RAW_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          RAW_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          RAW_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          RAW_APPLE_ID: ${{ secrets.APPLE_ID }}
+          RAW_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          RAW_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$RAW_APPLE_CERTIFICATE" ]; then
+            DELIM="EOF_$(openssl rand -hex 12)"
+            {
+              echo "APPLE_CERTIFICATE<<${DELIM}"
+              printf '%s\n' "$RAW_APPLE_CERTIFICATE"
+              echo "${DELIM}"
+              if [ -n "$RAW_APPLE_CERTIFICATE_PASSWORD" ]; then
+                echo "APPLE_CERTIFICATE_PASSWORD<<${DELIM}"
+                printf '%s\n' "$RAW_APPLE_CERTIFICATE_PASSWORD"
+                echo "${DELIM}"
+              fi
+              if [ -n "$RAW_APPLE_SIGNING_IDENTITY" ]; then
+                echo "APPLE_SIGNING_IDENTITY<<${DELIM}"
+                printf '%s\n' "$RAW_APPLE_SIGNING_IDENTITY"
+                echo "${DELIM}"
+              fi
+              if [ -n "$RAW_APPLE_ID" ]; then
+                echo "APPLE_ID<<${DELIM}"
+                printf '%s\n' "$RAW_APPLE_ID"
+                echo "${DELIM}"
+              fi
+              if [ -n "$RAW_APPLE_PASSWORD" ]; then
+                echo "APPLE_PASSWORD<<${DELIM}"
+                printf '%s\n' "$RAW_APPLE_PASSWORD"
+                echo "${DELIM}"
+              fi
+              if [ -n "$RAW_APPLE_TEAM_ID" ]; then
+                echo "APPLE_TEAM_ID<<${DELIM}"
+                printf '%s\n' "$RAW_APPLE_TEAM_ID"
+                echo "${DELIM}"
+              fi
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build & bundle macOS DMG (${{ matrix.target }})
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           args: "--config src-tauri/tauri.macos.conf.json --target ${{ matrix.target }}"
