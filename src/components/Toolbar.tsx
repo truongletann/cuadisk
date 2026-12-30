@@ -43,10 +43,12 @@ import {
 import { buildTabLabel, formatBytes, formatDate } from "../lib/format";
 import { t } from "../lib/i18n";
 import {
+  checkDiskAccess,
   compareSnapshot,
   exportReport,
   importCsvScan,
   isTauriRuntime,
+  openDiskAccessSettings,
   openSnapshotTab,
   pickOpenFile,
   pickSaveFile,
@@ -63,6 +65,8 @@ export interface ToolbarProps {
   onRescan: (scanId: string) => void;
   onPickFolder: () => void;
   onRelaunchAdmin: () => void;
+  onOpenDiskAccessSettings?: () => void;
+  onRecheckDiskAccess?: () => void;
   onApplyFilter?: (scanId: string, filterSpec: FilterSpec) => void;
   onClearFilter?: (scanId: string) => void;
   onExportClick?: () => void;
@@ -88,6 +92,8 @@ export function Toolbar({
   onRescan,
   onPickFolder,
   onRelaunchAdmin,
+  onOpenDiskAccessSettings,
+  onRecheckDiskAccess,
   onApplyFilter,
   onClearFilter,
   onExportClick,
@@ -110,11 +116,67 @@ export function Toolbar({
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
+  const diskAccess = useAppStore((s) => s.diskAccess);
   const isElevated = useAppStore((s) => s.isElevated);
   const filterBarText = useAppStore((s) => s.filterBarText);
   const setFilterBarText = useAppStore((s) => s.setFilterBarText);
   const settingsSnapshotDefault = useAppStore((s) => s.settings.snapshotIncludeAllFiles);
   const activeTab = useAppStore(getActiveTab);
+
+  const isMacOverlay = platform.titlebarStyle === "macosOverlay";
+  const isCustomWindows = platform.titlebarStyle === "customWindows";
+  const isMacShortcuts = platform.shortcutModifier === "⌘";
+  const fdaGranted = diskAccess ? diskAccess.granted : isElevated;
+  const settingsShortcutHint = isMacShortcuts ? "⌘," : `${platform.shortcutModifier}+,`;
+  const rescanShortcutHint = isMacShortcuts ? "⌘R" : "F5";
+  const settingsTooltip = isMacShortcuts
+    ? t(locale, "toolbar.settingsHookDynamic", { mod: "⌘" })
+    : t(locale, "toolbar.settingsHook");
+
+  const handleOpenDiskAccess = () => {
+    if (onOpenDiskAccessSettings) {
+      onOpenDiskAccessSettings();
+      return;
+    }
+    let openFn: typeof openDiskAccessSettings | null = null;
+    try {
+      openFn = typeof openDiskAccessSettings === "function" ? openDiskAccessSettings : null;
+    } catch {
+      openFn = null;
+    }
+    if (openFn) {
+      void openFn().catch((err) => {
+        if (isTauriRuntime()) {
+          useAppStore
+            .getState()
+            .setToastError(`${t(locale, "fda.openSettingsFailed")}: ${String(err)}`);
+        }
+      });
+    }
+  };
+
+  const handleRecheckDiskAccess = () => {
+    if (onRecheckDiskAccess) {
+      onRecheckDiskAccess();
+      return;
+    }
+    let checkFn: typeof checkDiskAccess | null = null;
+    try {
+      checkFn = typeof checkDiskAccess === "function" ? checkDiskAccess : null;
+    } catch {
+      checkFn = null;
+    }
+    if (checkFn) {
+      void checkFn()
+        .then((status) => {
+          const live = useAppStore.getState();
+          live.setDiskAccess(status);
+          live.setIsElevated(status.granted);
+        })
+        .catch(() => {});
+    }
+  };
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -537,7 +599,11 @@ export function Toolbar({
 
   return (
     <header
-      className="fluent-toolbar fluent-titlebar"
+      className={
+        isMacOverlay
+          ? "fluent-toolbar fluent-titlebar macos-overlay-titlebar"
+          : "fluent-toolbar fluent-titlebar"
+      }
       role="toolbar"
       aria-label="cuadisk toolbar"
       data-tauri-drag-region
@@ -658,25 +724,61 @@ export function Toolbar({
 
             <div className="fluent-menu-sep" role="separator" />
             <div className="fluent-menu-section-label">{t(locale, "menu.preferencesSection")}</div>
-            {isElevated ? (
-              <button type="button" role="menuitem" className="fluent-menu-item" disabled>
-                <ShieldCheck size={13} style={{ color: "var(--status-ok-text)" }} />
-                <span>{t(locale, "menu.alreadyAdmin")}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                role="menuitem"
-                className="fluent-menu-item"
-                onClick={() => {
-                  setAppMenuOpen(false);
-                  onRelaunchAdmin();
-                }}
-              >
-                <ShieldAlert size={13} style={{ color: "var(--status-warn-text)" }} />
-                <span>{t(locale, "action.relaunchAdmin")}</span>
-              </button>
-            )}
+            {platform.elevationModel === "uacAdmin" ? (
+              isElevated ? (
+                <button type="button" role="menuitem" className="fluent-menu-item" disabled>
+                  <ShieldCheck size={13} style={{ color: "var(--status-ok-text)" }} />
+                  <span>{t(locale, "menu.alreadyAdmin")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="fluent-menu-item"
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    onRelaunchAdmin();
+                  }}
+                >
+                  <ShieldAlert size={13} style={{ color: "var(--status-warn-text)" }} />
+                  <span>{t(locale, "action.relaunchAdmin")}</span>
+                </button>
+              )
+            ) : platform.elevationModel === "fullDiskAccess" ? (
+              fdaGranted ? (
+                <button type="button" role="menuitem" className="fluent-menu-item" disabled>
+                  <ShieldCheck size={13} style={{ color: "var(--status-ok-text)" }} />
+                  <span>{t(locale, "fda.menuGranted")}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fluent-menu-item"
+                    onClick={() => {
+                      setAppMenuOpen(false);
+                      handleOpenDiskAccess();
+                    }}
+                  >
+                    <ShieldAlert size={13} style={{ color: "var(--status-warn-text)" }} />
+                    <span>{t(locale, "fda.grantCta")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fluent-menu-item"
+                    onClick={() => {
+                      setAppMenuOpen(false);
+                      handleRecheckDiskAccess();
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                    <span>{t(locale, "fda.recheck")}</span>
+                  </button>
+                </>
+              )
+            ) : null}
             <button
               type="button"
               role="menuitem"
@@ -702,7 +804,7 @@ export function Toolbar({
             >
               <Settings size={13} />
               <span>{t(locale, "action.settings")}</span>
-              <span className="fluent-menu-shortcut">Ctrl+,</span>
+              <span className="fluent-menu-shortcut">{settingsShortcutHint}</span>
             </button>
 
             <div className="fluent-menu-sep" role="separator" />
@@ -755,8 +857,8 @@ export function Toolbar({
               }}
             >
               <LogOut size={13} />
-              <span>{t(locale, "menu.exit")}</span>
-              <span className="fluent-menu-shortcut">Alt+F4</span>
+              <span>{platform.os === "macos" ? t(locale, "menu.quitMacos") : t(locale, "menu.exit")}</span>
+              <span className="fluent-menu-shortcut">{platform.os === "macos" ? "⌘Q" : "Alt+F4"}</span>
             </button>
           </div>
         )}
@@ -973,32 +1075,67 @@ export function Toolbar({
           className="fluent-btn fluent-btn-icon"
           disabled={!canRescan}
           aria-label={t(locale, "action.rescan")}
-          title={`${t(locale, "action.rescan")} (F5)`}
+          title={`${t(locale, "action.rescan")} (${rescanShortcutHint})`}
           onClick={() => activeTab && onRescan(activeTab.scanId)}
         >
           <RotateCw size={13} />
         </button>
       )}
 
-      {isElevated ? (
-        <span
-          className="fluent-btn fluent-btn-icon fluent-btn-ok"
-          title={t(locale, "badge.adminMft")}
-          aria-label={t(locale, "badge.adminMft")}
-        >
-          <ShieldCheck size={14} />
-        </span>
-      ) : (
-        <button
-          type="button"
-          className="fluent-btn fluent-btn-icon fluent-btn-warn"
-          onClick={onRelaunchAdmin}
-          aria-label={t(locale, "action.relaunchAdmin")}
-          title={t(locale, "action.relaunchAdmin")}
-        >
-          <ShieldAlert size={14} />
-        </button>
-      )}
+      {platform.elevationModel === "uacAdmin" ? (
+        isElevated ? (
+          <span
+            className="fluent-btn fluent-btn-icon fluent-btn-ok"
+            title={t(locale, "badge.adminMft")}
+            aria-label={t(locale, "badge.adminMft")}
+          >
+            <ShieldCheck size={14} />
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="fluent-btn fluent-btn-icon fluent-btn-warn"
+            onClick={onRelaunchAdmin}
+            aria-label={t(locale, "action.relaunchAdmin")}
+            title={t(locale, "action.relaunchAdmin")}
+          >
+            <ShieldAlert size={14} />
+          </button>
+        )
+      ) : platform.elevationModel === "fullDiskAccess" ? (
+        fdaGranted ? (
+          <span
+            className="fluent-btn fluent-btn-ok macos-fda-pill"
+            title={t(locale, "fda.ready")}
+            aria-label={t(locale, "fda.ready")}
+          >
+            <ShieldCheck size={13} />
+            <span>{t(locale, "fda.ready")}</span>
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="fluent-btn fluent-btn-warn macos-fda-pill"
+              onClick={handleOpenDiskAccess}
+              aria-label={t(locale, "fda.grantCta")}
+              title={t(locale, "fda.grantCta")}
+            >
+              <ShieldAlert size={13} />
+              <span>{t(locale, "fda.grantCta")}</span>
+            </button>
+            <button
+              type="button"
+              className="fluent-btn fluent-btn-icon"
+              onClick={handleRecheckDiskAccess}
+              aria-label={t(locale, "fda.recheck")}
+              title={t(locale, "fda.recheck")}
+            >
+              <RefreshCw size={12} />
+            </button>
+          </>
+        )
+      ) : null}
 
       <div className="fluent-divider" />
 
@@ -1600,7 +1737,7 @@ export function Toolbar({
           type="button"
           className="fluent-btn fluent-btn-icon"
           disabled={!onSettingsClick}
-          title={t(locale, "toolbar.settingsHook")}
+          title={settingsTooltip}
           aria-label={t(locale, "action.settings")}
           onClick={onSettingsClick}
         >
@@ -1626,49 +1763,51 @@ export function Toolbar({
           {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
         </button>
 
-        <div className="win-caption-group" role="group" aria-label="Window controls">
-          <button
-            type="button"
-            className="win-caption-btn"
-            aria-label="Minimize"
-            title="Minimize"
-            onClick={handleWinMinimize}
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1.1" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="win-caption-btn"
-            aria-label={isMaximized ? "Restore" : "Maximize"}
-            title={isMaximized ? "Restore" : "Maximize"}
-            onClick={handleWinToggleMaximize}
-          >
-            {isMaximized ? (
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                <rect x="0.6" y="2.6" width="6.8" height="6.8" stroke="currentColor" strokeWidth="1.1" />
-                <path d="M2.6 2.6V0.6H9.4V7.4H7.4" stroke="currentColor" strokeWidth="1.1" />
+        {isCustomWindows && (
+          <div className="win-caption-group" role="group" aria-label="Window controls">
+            <button
+              type="button"
+              className="win-caption-btn"
+              aria-label="Minimize"
+              title="Minimize"
+              onClick={handleWinMinimize}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1.1" />
               </svg>
-            ) : (
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                <rect x="0.6" y="0.6" width="8.8" height="8.8" stroke="currentColor" strokeWidth="1.1" />
+            </button>
+            <button
+              type="button"
+              className="win-caption-btn"
+              aria-label={isMaximized ? "Restore" : "Maximize"}
+              title={isMaximized ? "Restore" : "Maximize"}
+              onClick={handleWinToggleMaximize}
+            >
+              {isMaximized ? (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <rect x="0.6" y="2.6" width="6.8" height="6.8" stroke="currentColor" strokeWidth="1.1" />
+                  <path d="M2.6 2.6V0.6H9.4V7.4H7.4" stroke="currentColor" strokeWidth="1.1" />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <rect x="0.6" y="0.6" width="8.8" height="8.8" stroke="currentColor" strokeWidth="1.1" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className="win-caption-btn win-caption-close"
+              aria-label="Close"
+              title="Close"
+              onClick={handleWinClose}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" strokeWidth="1.15" />
+                <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.15" />
               </svg>
-            )}
-          </button>
-          <button
-            type="button"
-            className="win-caption-btn win-caption-close"
-            aria-label="Close"
-            title="Close"
-            onClick={handleWinClose}
-          >
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" strokeWidth="1.15" />
-              <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.15" />
-            </svg>
-          </button>
-        </div>
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

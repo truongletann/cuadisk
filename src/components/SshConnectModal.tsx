@@ -153,6 +153,8 @@ export function parseSshCommandInput(raw: string): {
 
 export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
+  const isPosixHost = platform.pathSeparator === "/";
   const titleId = useId();
   const quickId = useId();
   const hostId = useId();
@@ -540,7 +542,11 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
               type="text"
               className="fluent-input"
               style={{ paddingLeft: 9, fontFamily: "var(--font-mono)" }}
-              placeholder={t(locale, "ssh.quickCommandPlaceholder")}
+              placeholder={
+                isPosixHost
+                  ? t(locale, "ssh.quickCommandPlaceholderPosix")
+                  : t(locale, "ssh.quickCommandPlaceholder")
+              }
               value={quickInput}
               onChange={(e) => handleQuickInputChange(e.target.value)}
             />
@@ -638,7 +644,11 @@ export function SshConnectModal({ open, onClose, onConnect }: SshConnectModalPro
                     type="text"
                     className="fluent-input flex-1"
                     style={{ paddingLeft: 8, fontFamily: "var(--font-mono)" }}
-                    placeholder={t(locale, "ssh.identityPlaceholder")}
+                    placeholder={
+                      isPosixHost
+                        ? t(locale, "ssh.identityPlaceholderPosix")
+                        : t(locale, "ssh.identityPlaceholder")
+                    }
                     value={identityFile}
                     onChange={(e) => {
                       const nextKey = e.target.value;

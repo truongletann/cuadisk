@@ -12,6 +12,7 @@ export interface SettingsModalProps {
 
 export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const density = useAppStore((s) => s.density);
   const setDensity = useAppStore((s) => s.setDensity);
   const settings = useAppStore((s) => s.settings);
@@ -208,38 +209,42 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               {t(locale, "settings.scanning")}
             </div>
 
-            <label htmlFor={elevateId} className="flex items-start gap-2 cursor-pointer">
-              <input
-                id={elevateId}
-                type="checkbox"
-                checked={settings.alwaysElevate}
-                onChange={(e) => handleAlwaysElevateToggle(e.target.checked)}
-                style={{ accentColor: "var(--accent)", marginTop: 2 }}
-              />
-              <span className="flex flex-col gap-0.5">
-                <span>{t(locale, "settings.alwaysElevate")}</span>
-                <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                  {t(locale, "settings.alwaysElevateHint")}
+            {platform.supportsMft && (
+              <label htmlFor={elevateId} className="flex items-start gap-2 cursor-pointer">
+                <input
+                  id={elevateId}
+                  type="checkbox"
+                  checked={settings.alwaysElevate}
+                  onChange={(e) => handleAlwaysElevateToggle(e.target.checked)}
+                  style={{ accentColor: "var(--accent)", marginTop: 2 }}
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span>{t(locale, "settings.alwaysElevate")}</span>
+                  <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t(locale, "settings.alwaysElevateHint")}
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            )}
 
-            <label htmlFor={explorerId} className="flex items-start gap-2 cursor-pointer">
-              <input
-                id={explorerId}
-                type="checkbox"
-                disabled={busyExplorer}
-                checked={settings.explorerMenuEnabled}
-                onChange={(e) => void handleExplorerToggle(e.target.checked)}
-                style={{ accentColor: "var(--accent)", marginTop: 2 }}
-              />
-              <span className="flex flex-col gap-0.5">
-                <span>{t(locale, "settings.explorerMenu")}</span>
-                <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                  {t(locale, "settings.explorerMenuHint")}
+            {platform.supportsExplorerMenu && (
+              <label htmlFor={explorerId} className="flex items-start gap-2 cursor-pointer">
+                <input
+                  id={explorerId}
+                  type="checkbox"
+                  disabled={busyExplorer}
+                  checked={settings.explorerMenuEnabled}
+                  onChange={(e) => void handleExplorerToggle(e.target.checked)}
+                  style={{ accentColor: "var(--accent)", marginTop: 2 }}
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span>{t(locale, "settings.explorerMenu")}</span>
+                  <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t(locale, "settings.explorerMenuHint")}
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            )}
 
             <label htmlFor={snapshotId} className="flex items-start gap-2 cursor-pointer">
               <input
@@ -337,13 +342,17 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               <span className="text-[11px] font-semibold" style={{ color: "var(--text-secondary)" }}>
                 {t(locale, "settings.storage")}
               </span>
-              <span
-                className={portableMode ? "fluent-badge fluent-badge-accent" : "fluent-badge"}
-              >
-                {portableMode
-                  ? t(locale, "settings.modePortable")
-                  : t(locale, "settings.modeStandard")}
-              </span>
+              {platform.supportsPortableMode ? (
+                <span
+                  className={portableMode ? "fluent-badge fluent-badge-accent" : "fluent-badge"}
+                >
+                  {portableMode
+                    ? t(locale, "settings.modePortable")
+                    : t(locale, "settings.modeStandard")}
+                </span>
+              ) : platform.os === "macos" ? (
+                <span className="fluent-badge">{t(locale, "settings.modeMacos")}</span>
+              ) : null}
             </div>
             <div
               className="fluent-modal-paths"
@@ -353,7 +362,9 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               {settingsPath || "settings.json"}
             </div>
             <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-              {t(locale, "settings.shortcuts")}
+              {platform.shortcutModifier === "⌘"
+                ? t(locale, "settings.shortcutsDynamic", { mod: "⌘" })
+                : t(locale, "settings.shortcuts")}
             </div>
           </section>
         </div>

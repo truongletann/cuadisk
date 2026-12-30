@@ -1,4 +1,4 @@
-﻿import type { Locale } from "../types/api";
+import type { Locale } from "../types/api";
 
 const en: Record<string, string> = {
   "app.tagline": "Windows disk analyzer & dev cleaner",
@@ -541,14 +541,145 @@ const en: Record<string, string> = {
   "bloat.explain.linuxTmp": "Temporary files in /tmp. Review old files before deleting active runtime sockets or locks.",
   "bloat.explain.linuxUserCache": "Per-user developer and tool caches in ~/.cache (pip, uv, browsers, build tools).",
   "safety.consequence.linuxSystem": "Critical Linux OS or database directory. Modifying or removing it can break the server.",
+  "app.taglineMacos": "macOS disk analyzer & dev cleaner",
+  "ctx.revealFinder": "Reveal in Finder",
+  "ctx.moveToTrash": "Move to Trash",
+  "ctx.getInfo": "Get Info",
+  "delete.confirmBodyMacos": "These items will be permanently removed from disk and cannot be recovered from Trash.",
+  "fda.grantCta": "Grant Full Disk Access",
+  "fda.ready": "Full Disk Access",
+  "fda.notGranted": "Full Disk Access (Not Granted)",
+  "fda.recheck": "Recheck",
+  "fda.menuGranted": "Full Disk Access Active",
+  "fda.accessDeniedTip": "{count} protected folder(s) were skipped. Grant Full Disk Access in System Settings and recheck to inspect all macOS directories.",
+  "fda.openSettingsFailed": "Could not open Privacy & Security settings",
+  "tab.systemBloat": "System Bloat",
+  "bloat.macosTitle": "macOS System Bloat",
+  "bloat.emptyMacos": "No macOS system bloat items detected.",
+  "bloat.revealInFinder": "Reveal in Finder",
+  "bloat.launchSystemTool": "Open System Settings",
+  "bloat.explain.macosXcodeDerivedData":
+    "Intermediate Xcode build artifacts, indexes, and logs under ~/Library/Developer/Xcode/DerivedData. Safe to clear; Xcode regenerates them on the next build.",
+  "bloat.explain.macosXcodeSimulators":
+    "iOS, watchOS, and visionOS CoreSimulator device runtimes and data. Copy the simctl command to remove unavailable simulator runtimes safely.",
+  "bloat.explain.macosXcodeDeviceSupport":
+    "Debug symbols cached when connecting physical iOS or watchOS devices to Xcode. Safe to remove folders for old OS versions you no longer debug.",
+  "bloat.explain.macosTimeMachineSnapshots":
+    "Local APFS Time Machine snapshots held as purgeable space on your startup volume. macOS reclaims them automatically when free space is low, or you can thin them safely with tmutil.",
+  "bloat.explain.macosDockerRaw":
+    "Docker Desktop virtual disk image (Docker.raw) storing container images, build cache, and volumes. Run docker system prune or reclaim disk space from Docker Desktop settings.",
+  "bloat.explain.macosHomebrewCache":
+    "Downloaded Homebrew bottles and source tarballs in ~/Library/Caches/Homebrew. Safe to clean with brew cleanup --prune=all without affecting installed formulae.",
+  "bloat.explain.macosUserCaches":
+    "Per-user application caches in ~/Library/Caches. Reveal in Finder to review large third-party app caches; apps rebuild required caches automatically.",
+  "bloat.explain.macosUserTrash":
+    "Deleted items waiting in your macOS Trash (~/.Trash). Review in Finder or empty Trash to reclaim this space immediately.",
+  "bloat.explain.macosVmSwap":
+    "macOS virtual memory swapfiles and sleepimage in /private/var/vm managed dynamically by the kernel. Never delete manually; inspect storage recommendations in System Settings.",
+  "dup.actionApfsClone": "APFS Clone (Copy-on-Write)",
+  "dup.actionApfsCloneTooltip":
+    "Deduplicate using APFS Copy-on-Write clones (clonefile): reclaims disk blocks while keeping every copy independent if edited later.",
+  "dup.actionTrash": "Trash",
+  "dup.allCopiesModeTrash": "moving to Trash",
+  "dup.apfsCloneSuccess": "Cloned {count} duplicate(s) with APFS Copy-on-Write, reclaiming {size}.",
+  "collector.trashAll": "Move to Trash ({count})",
+  "collector.revealFinder": "Reveal in Finder",
+  "collector.cloudBlockedMacos": "Cloud-only (open Finder)",
+  "settings.modeMacos": "Application Support",
+  "settings.shortcutsDynamic": "Shortcuts: {mod}F filter · {mod}R / F5 rescan · {mod}, settings",
+  "toolbar.settingsHookDynamic": "Settings ({mod},)",
+  "ssh.quickCommandPlaceholderPosix": "ssh -i ~/.ssh/id_ed25519 user@192.168.1.10  or  user@host",
+  "ssh.identityPlaceholderPosix": "e.g. ~/.ssh/id_ed25519",
+  "ssh.localOnlyNoticeGeneric": "Available for local scans only.",
+  "menu.quitMacos": "Quit cuadisk",
+  "about.engineMacos": "Rust · Tauri v2 · APFS getattrlistbulk",
+  "about.descriptionMacos":
+    "Native macOS disk analyzer and developer build cleaner combining APFS getattrlistbulk scanning, Sunburst & Treemap visualization, 3-stage BLAKE3 APFS Copy-on-Write deduplication, and agentless OpenSSH remote server inspection.",
+  "about.updatesOfflineNoteMacos": "Self-contained macOS app bundle — no background updater.",
+  "about.updatesCheckedMacos": "Verified local macOS build at {time} — no pending local patches.",
+  "about.updatesDetailMacos":
+    "cuadisk runs 100% offline with zero telemetry or hidden background services. Replace cuadisk.app in /Applications with any newer release DMG to upgrade while keeping your settings and saved SSH profiles intact.",
+  "overview.subtitleMacos": "APFS getattrlistbulk speed · 10 analysis views · Smart Dev Sweeper",
+  "overview.tool.bloatDescMacos":
+    "Inspect Xcode DerivedData, Simulators, Docker.raw, Homebrew, Time Machine snapshots & VM swap (read-only).",
+  "overview.tool.duplicatesDescMacos":
+    "3-stage BLAKE3 duplicate detection with atomic APFS Clone (Copy-on-Write) deduplication.",
+  "overview.shortcut.trash": "Move selection to Trash",
+};
+
+const vi: Record<string, string> = {
+  "app.taglineMacos": "Công cụ phân tích dung lượng & dọn dev cho macOS",
+  "ctx.revealFinder": "Mở trong Finder",
+  "ctx.moveToTrash": "Chuyển vào Thùng rác",
+  "ctx.getInfo": "Thông tin (Get Info)",
+  "delete.confirmBodyMacos": "Các mục này sẽ bị xóa vĩnh viễn khỏi ổ đĩa và không thể khôi phục từ Thùng rác.",
+  "fda.grantCta": "Cấp quyền Full Disk Access",
+  "fda.ready": "Full Disk Access",
+  "fda.notGranted": "Chưa cấp Full Disk Access",
+  "fda.recheck": "Kiểm tra lại",
+  "fda.menuGranted": "Đang bật Full Disk Access",
+  "fda.accessDeniedTip": "{count} thư mục được bảo vệ đã bị bỏ qua. Hãy cấp quyền Full Disk Access trong System Settings rồi kiểm tra lại để quét đầy đủ.",
+  "fda.openSettingsFailed": "Không thể mở cài đặt Quyền riêng tư & Bảo mật",
+  "tab.systemBloat": "Dọn hệ thống",
+  "bloat.macosTitle": "Dọn hệ thống macOS",
+  "bloat.emptyMacos": "Không phát hiện mục chiếm dung lượng hệ thống macOS nào.",
+  "bloat.revealInFinder": "Mở trong Finder",
+  "bloat.launchSystemTool": "Mở Cài đặt hệ thống",
+  "bloat.explain.macosXcodeDerivedData":
+    "Tệp biên dịch trung gian, chỉ mục và log của Xcode tại ~/Library/Developer/Xcode/DerivedData. An toàn để dọn; Xcode sẽ tự tạo lại ở lần build tiếp theo.",
+  "bloat.explain.macosXcodeSimulators":
+    "Dữ liệu và runtime thiết bị giả lập CoreSimulator (iOS, watchOS, visionOS). Sao chép lệnh simctl để xóa an toàn các simulator không còn dùng.",
+  "bloat.explain.macosXcodeDeviceSupport":
+    "Biểu tượng gỡ lỗi (symbols) được lưu khi kết nối thiết bị iOS/watchOS thật với Xcode. Có thể xóa an toàn các phiên bản hệ điều hành cũ không còn debug.",
+  "bloat.explain.macosTimeMachineSnapshots":
+    "Các bản sao lưu cục bộ Time Machine trên APFS (dung lượng có thể thu hồi). macOS sẽ tự giải phóng khi thiếu dung lượng, hoặc bạn có thể thu gọn an toàn bằng tmutil.",
+  "bloat.explain.macosDockerRaw":
+    "Tệp ổ đĩa ảo của Docker Desktop (Docker.raw) chứa image, build cache và volume. Chạy docker system prune hoặc thu gọn dung lượng trong cài đặt Docker Desktop.",
+  "bloat.explain.macosHomebrewCache":
+    "Các gói cài đặt và mã nguồn Homebrew đã tải về tại ~/Library/Caches/Homebrew. An toàn để dọn bằng brew cleanup --prune=all mà không ảnh hưởng các gói đã cài.",
+  "bloat.explain.macosUserCaches":
+    "Bộ nhớ đệm ứng dụng của người dùng tại ~/Library/Caches. Mở trong Finder để kiểm tra các thư mục cache lớn; ứng dụng sẽ tự tạo lại khi cần.",
+  "bloat.explain.macosUserTrash":
+    "Các tệp đã xóa đang nằm trong Thùng rác macOS (~/.Trash). Kiểm tra trong Finder hoặc dọn sạch Thùng rác để giải phóng dung lượng ngay.",
+  "bloat.explain.macosVmSwap":
+    "Tệp bộ nhớ ảo swapfile và sleepimage tại /private/var/vm do nhân macOS quản lý tự động. Không tự ý xóa thủ công; kiểm tra khuyến nghị lưu trữ trong Cài đặt hệ thống.",
+  "dup.actionApfsClone": "APFS Clone (Copy-on-Write)",
+  "dup.actionApfsCloneTooltip":
+    "Chống trùng bằng APFS Clone (Copy-on-Write): giải phóng dung lượng đĩa nhưng mỗi bản sao vẫn độc lập hoàn toàn khi chỉnh sửa sau này.",
+  "dup.actionTrash": "Thùng rác",
+  "dup.allCopiesModeTrash": "chuyển vào Thùng rác",
+  "dup.apfsCloneSuccess": "Đã chống trùng {count} bản sao bằng APFS Copy-on-Write, giải phóng {size}.",
+  "collector.trashAll": "Chuyển vào Thùng rác ({count})",
+  "collector.revealFinder": "Mở trong Finder",
+  "collector.cloudBlockedMacos": "Chỉ lưu đám mây (mở Finder)",
+  "settings.modeMacos": "Application Support",
+  "settings.shortcutsDynamic": "Phím tắt: {mod}F lọc · {mod}R / F5 quét lại · {mod}, cài đặt",
+  "toolbar.settingsHookDynamic": "Cài đặt ({mod},)",
+  "ssh.quickCommandPlaceholderPosix": "ssh -i ~/.ssh/id_ed25519 user@192.168.1.10  hoặc  user@host",
+  "ssh.identityPlaceholderPosix": "VD: ~/.ssh/id_ed25519",
+  "ssh.localOnlyNoticeGeneric": "Chỉ khả dụng cho các lần quét cục bộ.",
+  "menu.quitMacos": "Thoát cuadisk",
+  "about.engineMacos": "Rust · Tauri v2 · APFS getattrlistbulk",
+  "about.descriptionMacos":
+    "Công cụ phân tích dung lượng và dọn rác lập trình gốc cho macOS với tốc độ APFS getattrlistbulk, biểu đồ Sunburst & Treemap, chống trùng BLAKE3 APFS Copy-on-Write và quét máy chủ qua OpenSSH.",
+  "about.updatesOfflineNoteMacos": "Ứng dụng macOS độc lập — không chạy dịch vụ cập nhật nền.",
+  "about.updatesCheckedMacos": "Đã kiểm tra bản cài macOS cục bộ lúc {time} — không có bản vá chờ xử lý.",
+  "about.updatesDetailMacos":
+    "cuadisk hoạt động 100% ngoại tuyến, không thu thập dữ liệu hay chạy nền. Thay thế cuadisk.app trong /Applications bằng bản DMG mới hơn để nâng cấp mà vẫn giữ nguyên cấu hình.",
+  "overview.subtitleMacos": "Tốc độ APFS getattrlistbulk · 10 góc nhìn phân tích · Smart Dev Sweeper",
+  "overview.tool.bloatDescMacos":
+    "Kiểm tra Xcode DerivedData, Simulators, Docker.raw, Homebrew, ảnh chụp Time Machine & VM swap (chỉ đọc).",
+  "overview.tool.duplicatesDescMacos":
+    "Phát hiện trùng lặp BLAKE3 3 giai đoạn với chống trùng bằng APFS Clone (Copy-on-Write).",
+  "overview.shortcut.trash": "Chuyển mục đã chọn vào Thùng rác",
 };
 
 export function t(
-  _locale: Locale,
+  locale: Locale,
   key: string,
   vars?: Record<string, string | number>,
 ): string {
-  const template = en[key] ?? key;
+  const template = (locale === "vi" ? vi[key] : undefined) ?? en[key] ?? key;
   if (!vars) {
     return template;
   }

@@ -58,6 +58,10 @@
 
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
   --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.38);
+
+  --scrollbar-thumb: rgba(148, 163, 184, 0.24);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.44);
+  --scrollbar-thumb-active: rgba(148, 163, 184, 0.58);
 }
 
 [data-theme="light"] {
@@ -99,7 +103,7 @@
   --status-ok-text: #047857;
   --status-ok-bg: rgba(5, 150, 105, 0.11);
   --status-warn: #d97706;
-  --status-warn-text: #b45309;
+  --status-warn-text: #9a4406;
   --status-warn-bg: rgba(217, 119, 6, 0.12);
   --status-danger: #e11d48;
   --status-danger-text: #be123c;
@@ -114,12 +118,16 @@
 
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 18px rgba(15, 23, 42, 0.06);
   --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+
+  --scrollbar-thumb: rgba(15, 23, 42, 0.2);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.36);
+  --scrollbar-thumb-active: rgba(15, 23, 42, 0.48);
 }
 
 :root {
-  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --row-height: 27px;
   --radius-sm: 5px;
   --radius-md: 8px;
@@ -194,7 +202,44 @@ body,
   z-index: 25;
 }
 
-/* Minimalist Windows 11 frameless header bar styling */
+.fluent-toolbar.macos-overlay-titlebar {
+  padding-left: 76px;
+  padding-right: 10px;
+}
+
+.macos-fda-pill {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  gap: 5px;
+}
+
+span.macos-fda-pill {
+  cursor: default;
+}
+
+.macos-fda-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: var(--status-warn-bg);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.28);
+  color: var(--status-warn-text);
+  font-size: 11.5px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+input,
+textarea {
+  caret-color: var(--accent);
+}
+
+/* Minimalist Windows 11 / macOS Overlay frameless header bar styling */
 .fluent-titlebar .fluent-btn:not(.fluent-btn-primary):not(.fluent-btn-warn):not(.fluent-btn-danger):not(.fluent-btn-ok) {
   background: transparent;
   border-color: transparent;
@@ -308,6 +353,11 @@ body,
   .fluent-toolbar {
     gap: 3px;
     padding: 0 0 0 6px;
+  }
+
+  .fluent-toolbar.macos-overlay-titlebar {
+    padding-left: 76px;
+    padding-right: 8px;
   }
 
   .fluent-target-btn {
@@ -1480,24 +1530,36 @@ body,
    Scrollbars
    ========================================================================== */
 
-::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.28);
+  background: var(--scrollbar-thumb);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: 6px;
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.48);
+  background: var(--scrollbar-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-active);
   border: 2px solid transparent;
   background-clip: padding-box;
 }

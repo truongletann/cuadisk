@@ -52,6 +52,7 @@ const VIEW_TABS: ViewTabMeta[] = [
 
 export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWorkspaceProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
 
@@ -63,22 +64,26 @@ export function RightWorkspace({ tabId, scanId, scopeNodeId, rootId }: RightWork
         aria-label="Analysis views"
         style={{ overflowX: "auto" }}
       >
-        {VIEW_TABS.map(({ id, labelKey, Icon }, idx) => (
-          <span key={id} className="inline-flex items-center">
-            {idx === 3 && <span className="fluent-viewbar-sep" aria-hidden="true" />}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === id}
-              className="fluent-viewtab"
-              data-active={activeView === id}
-              onClick={() => setActiveView(id)}
-            >
-              <Icon size={12} />
-              {t(locale, labelKey)}
-            </button>
-          </span>
-        ))}
+        {VIEW_TABS.map(({ id, labelKey, Icon }, idx) => {
+          const resolvedLabelKey =
+            id === "windowsBloat" && platform.os !== "windows" ? "tab.systemBloat" : labelKey;
+          return (
+            <span key={id} className="inline-flex items-center">
+              {idx === 3 && <span className="fluent-viewbar-sep" aria-hidden="true" />}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === id}
+                className="fluent-viewtab"
+                data-active={activeView === id}
+                onClick={() => setActiveView(id)}
+              >
+                <Icon size={12} />
+                {t(locale, resolvedLabelKey)}
+              </button>
+            </span>
+          );
+        })}
       </div>
 
       {activeView === "details" ? (

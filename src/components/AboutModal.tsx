@@ -25,15 +25,21 @@ export interface AboutModalProps {
 
 const APP_VERSION = "0.1.0";
 
-const SHORTCUTS: Array<{ keys: string; labelKey: string }> = [
-  { keys: "Ctrl + F", labelKey: "overview.shortcut.filter" },
-  { keys: "Alt + ↑", labelKey: "overview.shortcut.upParent" },
-  { keys: "F5", labelKey: "overview.shortcut.rescan" },
-  { keys: "Ctrl + ,", labelKey: "overview.shortcut.settings" },
-  { keys: "Del", labelKey: "overview.shortcut.recycle" },
-  { keys: "Shift + Del", labelKey: "overview.shortcut.permanent" },
-  { keys: "Esc", labelKey: "about.shortcut.close" },
-];
+function buildShortcuts(mod: string, trashName: string): Array<{ keys: string; labelKey: string }> {
+  const isMac = mod === "⌘";
+  return [
+    { keys: `${mod} + F`, labelKey: "overview.shortcut.filter" },
+    { keys: isMac ? "⌘ + ↑" : "Alt + ↑", labelKey: "overview.shortcut.upParent" },
+    { keys: isMac ? "⌘ + R / F5" : "F5", labelKey: "overview.shortcut.rescan" },
+    { keys: `${mod} + ,`, labelKey: "overview.shortcut.settings" },
+    {
+      keys: "Del",
+      labelKey: trashName === "Trash" ? "overview.shortcut.trash" : "overview.shortcut.recycle",
+    },
+    { keys: "Shift + Del", labelKey: "overview.shortcut.permanent" },
+    { keys: "Esc", labelKey: "about.shortcut.close" },
+  ];
+}
 
 export function AboutModal({
   open,
@@ -42,11 +48,17 @@ export function AboutModal({
   onOpenSettings,
 }: AboutModalProps) {
   const locale = useAppStore((s) => s.locale);
+  const platform = useAppStore((s) => s.platform);
+  const diskAccess = useAppStore((s) => s.diskAccess);
   const isElevated = useAppStore((s) => s.isElevated);
   const portableMode = useAppStore((s) => s.portableMode);
   const titleId = useId();
   const [tab, setTab] = useState<AboutModalTab>(initialTab);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  const isMac = platform.os === "macos";
+  const fdaGranted = diskAccess ? diskAccess.granted : isElevated;
+  const shortcuts = buildShortcuts(platform.shortcutModifier, platform.trashName);
 
   useEffect(() => {
     if (!open) return;
@@ -63,6 +75,24 @@ export function AboutModal({
   }, [initialTab, onClose, open]);
 
   if (!open) return null;
+
+  const privilegeGranted =
+    platform.elevationModel === "fullDiskAccess" ? fdaGranted : isElevated;
+  const privilegeText =
+    platform.elevationModel === "fullDiskAccess"
+      ? fdaGranted
+        ? t(locale, "fda.ready")
+        : t(locale, "fda.notGranted")
+      : isElevated
+        ? t(locale, "badge.adminMft")
+        : t(locale, "badge.standardMode");
+  const storageModeText = platform.supportsPortableMode
+    ? portableMode
+      ? "Portable"
+      : "Standard (%APPDATA%)"
+    : isMac
+      ? "~/Library/Application Support/cuadisk"
+      : "XDG Config";
 
   return (
     <div
@@ -144,7 +174,7 @@ export function AboutModal({
                     <span className="fluent-badge fluent-badge-accent num">v{APP_VERSION}</span>
                   </div>
                   <p className="m-0 mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                    {t(locale, "app.tagline")}
+                    {isMac ? t(locale, "app.taglineMacos") : t(locale, "app.tagline")}
                   </p>
                 </div>
               </div>
@@ -162,22 +192,24 @@ export function AboutModal({
                     <div className="text-[10.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
                       {t(locale, "about.engineLabel")}
                     </div>
-                    <div className="text-[11.5px] font-medium">Rust · Tauri v2 · NTFS MFT</div>
+                    <div className="text-[11.5px] font-medium">
+                      {isMac ? t(locale, "about.engineMacos") : "Rust · Tauri v2 · NTFS MFT"}
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
                   <ShieldCheck
                     size={13}
                     className="mt-0.5 shrink-0"
-                    style={{ color: isElevated ? "var(--status-ok-text)" : "var(--status-warn-text)" }}
+                    style={{
+                      color: privilegeGranted ? "var(--status-ok-text)" : "var(--status-warn-text)",
+                    }}
                   />
                   <div>
                     <div className="text-[10.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
                       {t(locale, "about.privilegeLabel")}
                     </div>
-                    <div className="text-[11.5px] font-medium">
-                      {isElevated ? t(locale, "badge.adminMft") : t(locale, "badge.standardMode")}
-                    </div>
+                    <div className="text-[11.5px] font-medium">{privilegeText}</div>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
@@ -186,9 +218,7 @@ export function AboutModal({
                     <div className="text-[10.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
                       {t(locale, "about.storageMode")}
                     </div>
-                    <div className="text-[11.5px] font-medium">
-                      {portableMode ? "Portable" : "Standard (%APPDATA%)"}
-                    </div>
+                    <div className="text-[11.5px] font-medium">{storageModeText}</div>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
@@ -203,14 +233,14 @@ export function AboutModal({
               </div>
 
               <p className="m-0 text-[11.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                {t(locale, "about.description")}
+                {isMac ? t(locale, "about.descriptionMacos") : t(locale, "about.description")}
               </p>
             </>
           )}
 
           {tab === "shortcuts" && (
             <div className="flex flex-col gap-2">
-              {SHORTCUTS.map((item) => (
+              {shortcuts.map((item) => (
                 <div
                   key={item.keys}
                   className="flex items-center justify-between gap-3 rounded px-2.5 py-1.5"
@@ -241,12 +271,19 @@ export function AboutModal({
                   <CheckCircle2 size={18} style={{ color: "var(--status-ok-text)", flexShrink: 0 }} />
                   <div>
                     <div className="text-[12.5px] font-semibold">
-                      cuadisk v{APP_VERSION} · Windows x64 Portable
+                      {isMac
+                        ? `cuadisk v${APP_VERSION} · macOS App Bundle`
+                        : `cuadisk v${APP_VERSION} · Windows x64 Portable`}
                     </div>
                     <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
                       {checkedAt
-                        ? t(locale, "about.updatesChecked", { time: checkedAt })
-                        : t(locale, "about.updatesOfflineNote")}
+                        ? t(locale, isMac ? "about.updatesCheckedMacos" : "about.updatesChecked", {
+                            time: checkedAt,
+                          })
+                        : t(
+                            locale,
+                            isMac ? "about.updatesOfflineNoteMacos" : "about.updatesOfflineNote",
+                          )}
                     </div>
                   </div>
                 </div>
@@ -260,7 +297,7 @@ export function AboutModal({
                 </button>
               </div>
               <p className="m-0 text-[11.5px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                {t(locale, "about.updatesDetail")}
+                {isMac ? t(locale, "about.updatesDetailMacos") : t(locale, "about.updatesDetail")}
               </p>
             </div>
           )}
